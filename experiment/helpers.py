@@ -25,6 +25,8 @@ import psutil
 
 from utils.paths import PathManager
 
+from .pricing import resolve_price
+
 logger = logging.getLogger(__name__)
 
 # Constantes de diretórios e arquivos
@@ -276,15 +278,20 @@ def cloud_identity() -> dict[str, Any]:
     }
 
 
-def execution_context() -> dict[str, Any]:
-    """Ambiente, máquina e hardware onde a execução ocorre, nas colunas do ``experiment_summary``."""
+def execution_context(declared_price_usd_per_hour: float | None = None) -> dict[str, Any]:
+    """Ambiente, máquina, hardware e preço por hora da execução, nas colunas do ``experiment_summary``.
+
+    ``declared_price_usd_per_hour`` é o custo horário declarado do ambiente (grid); sem ele, o preço
+    é estimado por componentes (ver ``experiment.pricing``).
+    """
     machine_name = get_machine_name()
+    machine = {**cloud_identity(), **hardware_info()}
     return {
         "selected_environment": machine_name,
         "configured_environment": detect_execution_environment(),
         "resource_machine_name": machine_name,
-        **cloud_identity(),
-        **hardware_info(),
+        **machine,
+        **resolve_price(machine, declared_price_usd_per_hour),
     }
 
 

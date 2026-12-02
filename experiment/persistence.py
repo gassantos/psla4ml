@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .helpers import METRICS_DIR, cloud_identity, hardware_info
+from .pricing import resolve_price
 from .workflow import (
     ExperimentDefinition,
     ExperimentRun,
@@ -35,6 +36,7 @@ CONTEXT_COLUMNS = (
     "parallel_workers", "selected_environment",
     "configured_environment", "resource_machine_name",
     "environment_type", "provider", "instance_type", "region", "zone", "cloud_identity_source",
+    "price_usd_per_hour", "pricing_model", "price_source",
     "cpu_count", "gpu_count", "gpu_model", "vram_total_gb", "tpu_count", "tpu_model",
     "ram_total_gb", "ram_available_gb", "disk_total_gb", "disk_free_gb",
 )
@@ -399,9 +401,10 @@ def legacy_result_context(result: dict[str, Any]) -> dict[str, Any]:
         "num_epochs": hyperparameters.get("epoch"),
         "seed": result.get("experiment", {}).get("seed"),
     }
+    machine = {**cloud_identity(), **hardware_info()}
     return {
-        **cloud_identity(),
-        **hardware_info(),
+        **machine,
+        **resolve_price(machine),
         "parallel_workers": result.get("execution", {}).get("parallel_workers"),
         "grid_params": {name: value for name, value in params.items() if value is not None},
     }

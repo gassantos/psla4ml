@@ -326,7 +326,7 @@ def run_single_experiment(
             device_type=_get_device_type(),
             definition=definition,
             context={
-                **execution_context(),
+                **execution_context(declared_price_usd_per_hour=cloud_cost_per_hour_usd),
                 # O config da combinação traz o valor efetivo de todos os hiperparâmetros, não só os da grade.
                 "grid_params": {**read_config_hyperparameters(config_path), **params},
                 "parallel_workers": parallel_workers,

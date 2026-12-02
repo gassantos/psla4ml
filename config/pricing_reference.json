@@ -1,0 +1,61 @@
+{
+  "version": "2026-12-02-draft",
+  "currency": "USD",
+  "note": "Tabela de referencia para estimar price_usd_per_hour quando o preco nao e declarado. Cada valor traz status e fonte; o pior status entre os valores usados entra em price_source. Valores 'unverified_estimate' devem ser conferidos antes de alimentar o MILP.",
+  "statuses": {
+    "verified_public": "preco publicado pelo provedor",
+    "third_party_measurement": "medicao de terceiros; o provedor nao publica a tabela e os valores variam",
+    "unverified_estimate": "valor de referencia do autor da tabela, nao conferido contra a tabela atual do provedor"
+  },
+  "colab": {
+    "usd_per_compute_unit": {
+      "value": 0.0999,
+      "status": "verified_public",
+      "source": "100 unidades por US$ 9,99 (Pay As You Go e Colab Pro, EUA); https://fastero.com/blog/colab-compute-units"
+    },
+    "cu_per_hour": {
+      "cpu":   {"value": 0.07, "status": "third_party_measurement", "source": "medicao de usuarios, out/2024; https://varlog.info/colab-credit-consumption-comparison-2024/"},
+      "t4":    {"value": 1.07, "status": "third_party_measurement", "source": "https://fastero.com/blog/colab-compute-units (verificado em 2026-12-01)"},
+      "l4":    {"value": 1.54, "status": "third_party_measurement", "source": "https://fastero.com/blog/colab-compute-units (verificado em 2026-12-01)"},
+      "a100":  {"value": 5.3,  "status": "third_party_measurement", "source": "medicao de usuarios para A100 40 GB em 2026; a taxa muda sem aviso"},
+      "v5e-1": {"value": 2.92, "status": "third_party_measurement", "source": "https://fastero.com/blog/colab-compute-units (verificado em 2026-12-01)"},
+      "v6e-1": {"value": 4.08, "status": "third_party_measurement", "source": "https://fastero.com/blog/colab-compute-units (verificado em 2026-12-01)"}
+    }
+  },
+  "gcp_on_demand": {
+    "region_basis": "us-central1",
+    "usd_per_vcpu_hour": {"value": 0.031611, "status": "unverified_estimate", "source": "N2 sob demanda; conferir em https://cloud.google.com/compute/all-pricing"},
+    "usd_per_gb_ram_hour": {"value": 0.004237, "status": "unverified_estimate", "source": "N2 sob demanda; conferir em https://cloud.google.com/compute/all-pricing"},
+    "gpu_usd_per_hour": {
+      "t4":        {"value": 0.35,  "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/compute/gpus-pricing"},
+      "l4":        {"value": 0.56,  "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/compute/gpus-pricing"},
+      "p100":      {"value": 1.46,  "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/compute/gpus-pricing"},
+      "v100":      {"value": 2.48,  "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/compute/gpus-pricing"},
+      "a100-40gb": {"value": 2.934, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/compute/gpus-pricing"}
+    },
+    "tpu_usd_per_chip_hour": {
+      "v2":  {"value": 1.35, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/pricing"},
+      "v3":  {"value": 2.20, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/pricing"},
+      "v4":  {"value": 3.22, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/pricing"},
+      "v5e": {"value": 1.20, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/pricing"},
+      "v6e": {"value": 2.70, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/pricing"}
+    },
+    "machine_type_usd_per_hour": {}
+  },
+  "tpu_cores_per_chip": {"v2": 2, "v3": 2, "v4": 2, "v5e": 1, "v6e": 1},
+  "gpu_aliases": [
+    ["a100", "a100-40gb"],
+    ["v100", "v100"],
+    ["p100", "p100"],
+    ["l4", "l4"],
+    ["t4", "t4"]
+  ],
+  "local_gpu_equivalence": {
+    "rule": "menor GPU do GCP cuja VRAM cobre a da GPU local",
+    "tiers": [
+      {"max_vram_gb": 16, "gpu": "t4"},
+      {"max_vram_gb": 24, "gpu": "l4"},
+      {"max_vram_gb": 1000, "gpu": "a100-40gb"}
+    ]
+  }
+}
