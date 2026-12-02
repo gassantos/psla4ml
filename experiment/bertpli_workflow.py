@@ -22,7 +22,11 @@ from pathlib import Path
 from typing import Any
 
 from tools.eval_tool import compute_metrics, parse_gru_results
-from tools.profiling import read_inference_profile
+from tools.profiling import (
+    GFLOPS_SOURCE_EXTRAPOLATED,
+    GFLOPS_SOURCE_SAMPLED,
+    read_inference_profile,
+)
 
 from .helpers import load_config
 from .workflow import (
@@ -290,13 +294,15 @@ def _profiling_metrics(config_path: str) -> dict[str, float | str]:
             name: float(data[name]) for name in ("total_gflops", "avg_gflops_per_batch") if name in data
         }
         steps = float(data.get("actual_training_steps") or 0)
+        extrapolated_source = str(data.get("gflops_source", GFLOPS_SOURCE_EXTRAPOLATED))
         if "actual_total_gflops" in data:
-            metrics["total_gflops"], metrics["gflops_source"] = float(data["actual_total_gflops"]), "profiled_extrapolated"
+            metrics["total_gflops"] = float(data["actual_total_gflops"])
+            metrics["gflops_source"] = extrapolated_source
         elif "avg_gflops_per_batch" in data and steps > 0:
             metrics["total_gflops"] = float(data["avg_gflops_per_batch"]) * steps
-            metrics["gflops_source"] = "profiled_extrapolated"
+            metrics["gflops_source"] = extrapolated_source
         elif "total_gflops" in data:
-            metrics["gflops_source"] = "profiled_sampled"
+            metrics["gflops_source"] = GFLOPS_SOURCE_SAMPLED
         return metrics
     except (OSError, ValueError, TypeError):
         return {}

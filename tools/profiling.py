@@ -15,6 +15,13 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_SAMPLE_BATCHES = 3
 
+# Origem do ``total_gflops`` (coluna ``gflops_source`` do experiment_summary).
+GFLOPS_SOURCE_FULL_STEP = "profiled_full_step"  # treino: forward + backward + otimizador, extrapolado pelos passos
+GFLOPS_SOURCE_EXTRAPOLATED = "profiled_extrapolated"  # só forward, extrapolado (inferência e treino antigo)
+GFLOPS_SOURCE_SAMPLED = "profiled_sampled"  # só os batches perfilados, sem extrapolar (limite inferior)
+GFLOPS_SOURCE_ESTIMATED = "estimated"  # fórmula analítica, sem medição
+GFLOPS_SOURCE_CPU_TIME = "cpu_time_equivalent"  # tempo de CPU × GFLOP/s sustentado da CPU
+
 
 def profiling_path_for(result_path: str | Path) -> Path:
     """Arquivo de FLOPs gravado ao lado do resultado de uma tarefa de inferência."""
@@ -57,7 +64,7 @@ class BatchFlopsProfiler:
             "profiled_batches": len(self._flops),
             "actual_batches": total_batches,
             "total_gflops": avg_gflops * total_batches,
-            "gflops_source": "profiled_extrapolated",
+            "gflops_source": GFLOPS_SOURCE_EXTRAPOLATED,
         }
 
     def write(self, path: str | Path | None, total_batches: int) -> Path | None:
@@ -85,7 +92,7 @@ def read_inference_profile(result_path: str | Path) -> dict[str, float | str]:
         return {
             "total_gflops": float(data["total_gflops"]),
             "avg_gflops_per_batch": float(data["avg_gflops_per_batch"]),
-            "gflops_source": str(data.get("gflops_source", "profiled_extrapolated")),
+            "gflops_source": str(data.get("gflops_source", GFLOPS_SOURCE_EXTRAPOLATED)),
         }
     except (OSError, ValueError, TypeError, KeyError):
         return {}
