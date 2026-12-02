@@ -121,3 +121,41 @@ def test_bertpli_training_adapters_attach_existing_profiling_metrics(tmp_path):
 
     assert fine_tune["metrics"]["resources"]["total_gflops"] == 42.0
     assert train_rnn["metrics"]["resources"]["avg_gflops_per_batch"] == 7.0
+
+def _profiled_training(tmp_path, profile: dict):
+    import json
+
+    config_path = tmp_path / "model.config"
+    config_path.write_text("[output]\nmodel_path = " + str(tmp_path) + "\nmodel_name = profile\n")
+    (tmp_path / "profile").mkdir(exist_ok=True)
+    (tmp_path / "profile" / "profiling_metrics.json").write_text(json.dumps(profile), encoding="utf-8")
+    config = BertPliWorkflowConfig(bert_config=str(config_path), rnn_config=str(config_path))
+    functions = build_bertpli_task_functions(config, command_runner=lambda _command: None)
+    return functions["fine_tune_bert"]()["metrics"]["resources"]
+
+
+def test_training_gflops_uses_the_work_of_all_steps_not_the_three_profiled_batches(tmp_path):
+    resources = _profiled_training(tmp_path, {
+        "total_gflops": 21.0, "avg_gflops_per_batch": 7.0,
+        "actual_training_steps": 100, "actual_total_gflops": 700.0,
+    })
+
+    assert resources["total_gflops"] == 700.0
+    assert resources["avg_gflops_per_batch"] == 7.0
+    assert resources["gflops_source"] == "profiled_extrapolated"
+
+
+def test_training_gflops_is_recomputed_when_the_profile_lacks_actual_total(tmp_path):
+    resources = _profiled_training(tmp_path, {
+        "total_gflops": 21.0, "avg_gflops_per_batch": 7.0, "actual_training_steps": 50,
+    })
+
+    assert resources["total_gflops"] == 350.0
+    assert resources["gflops_source"] == "profiled_extrapolated"
+
+
+def test_training_gflops_without_steps_is_a_sampled_lower_bound(tmp_path):
+    resources = _profiled_training(tmp_path, {"total_gflops": 21.0, "avg_gflops_per_batch": 7.0})
+
+    assert resources["total_gflops"] == 21.0
+    assert resources["gflops_source"] == "profiled_sampled"

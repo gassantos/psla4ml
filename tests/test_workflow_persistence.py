@@ -703,3 +703,12 @@ def test_summary_header_has_no_duplicate_columns_across_resource_sources(monkeyp
         header = next(csv.reader(file))
     assert len(header) == len(set(header))
     assert {"ram_total_gb", "ram_used_gb"} <= set(header)
+
+
+def test_summary_records_the_gflops_source(monkeypatch, tmp_path):
+    row = _summary_row_for(monkeypatch, tmp_path, {
+        "total_gflops": 700.0, "gflops_source": "profiled_extrapolated",
+    })
+
+    assert float(row["total_gflops"]) == 700.0
+    assert row["gflops_source"] == "profiled_extrapolated"
