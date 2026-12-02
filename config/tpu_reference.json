@@ -1,0 +1,16 @@
+{
+  "version": "2026-12-02-draft",
+  "note": "Especificacoes por chip de TPU para estimar potencia (TDP) e HBM quando nao ha medicao. O CodeCarbon nao mede TPU. Valores 'unverified_estimate' sao de referencia do autor da tabela e devem ser conferidos contra a documentacao do Google Cloud antes de alimentar o MILP. O TDP e um teto de potencia: a energia estimada com ele e um limite superior, nao uma medicao.",
+  "statuses": {
+    "verified_public": "valor publicado pelo provedor",
+    "third_party_measurement": "medicao ou estimativa de terceiros",
+    "unverified_estimate": "valor de referencia do autor da tabela, nao conferido"
+  },
+  "generations": {
+    "v2":  {"cores_per_chip": 2, "tdp_w_per_chip": 280, "hbm_gb_per_chip": 16, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/docs/system-architecture-tpu-vm"},
+    "v3":  {"cores_per_chip": 2, "tdp_w_per_chip": 450, "hbm_gb_per_chip": 32, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/docs/system-architecture-tpu-vm"},
+    "v4":  {"cores_per_chip": 2, "tdp_w_per_chip": 192, "hbm_gb_per_chip": 32, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/docs/system-architecture-tpu-vm"},
+    "v5e": {"cores_per_chip": 1, "tdp_w_per_chip": 200, "hbm_gb_per_chip": 16, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/docs/system-architecture-tpu-vm"},
+    "v6e": {"cores_per_chip": 1, "tdp_w_per_chip": 300, "hbm_gb_per_chip": 32, "status": "unverified_estimate", "source": "conferir em https://cloud.google.com/tpu/docs/system-architecture-tpu-vm"}
+  }
+}

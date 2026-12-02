@@ -26,6 +26,7 @@ import psutil
 from utils.paths import PathManager
 
 from .pricing import resolve_price
+from .tpu_power import tpu_power_profile
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +293,7 @@ def execution_context(declared_price_usd_per_hour: float | None = None) -> dict[
         "resource_machine_name": machine_name,
         **machine,
         **resolve_price(machine, declared_price_usd_per_hour),
+        **tpu_power_profile(machine),
     }
 
 

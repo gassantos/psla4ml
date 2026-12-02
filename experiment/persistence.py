@@ -18,6 +18,7 @@ from typing import Any
 
 from .helpers import METRICS_DIR, cloud_identity, hardware_info
 from .pricing import resolve_price
+from .tpu_power import tpu_power_profile
 from .workflow import (
     ExperimentDefinition,
     ExperimentRun,
@@ -38,6 +39,7 @@ CONTEXT_COLUMNS = (
     "environment_type", "provider", "instance_type", "region", "zone", "cloud_identity_source",
     "price_usd_per_hour", "pricing_model", "price_source",
     "cpu_count", "gpu_count", "gpu_model", "vram_total_gb", "tpu_count", "tpu_model",
+    "tpu_power_w", "tpu_hbm_gb", "tpu_power_source",
     "ram_total_gb", "ram_available_gb", "disk_total_gb", "disk_free_gb",
 )
 # Coluna do CodeCarbon (emissions_*.csv) -> coluna do experiment_summary (BL D2/D5/D10).
@@ -81,7 +83,7 @@ MEMORY_SCOPE = "host"
 
 # Colunas derivadas de dados já medidos (D2, D4, D10).
 DERIVED_COLUMNS = (
-    "accelerator_type", "energy_source", "avg_power_w",
+    "accelerator_type", "energy_source", "avg_power_w", "tpu_energy_kwh_est",
     "grid_intensity_gco2_per_kwh", "period_seconds", "schema_version", "memory_scope",
 )
 
@@ -95,22 +97,33 @@ def _positive_float(value: Any) -> float | None:
     return number if number > 0 else None
 
 
-def derived_summary_fields(resources: Mapping[str, Any], accelerator_type: str) -> dict[str, Any]:
+def derived_summary_fields(
+    resources: Mapping[str, Any], accelerator_type: str, tpu_power_w: Any = None,
+) -> dict[str, Any]:
     """Campos derivados de energia, tempo e emissões de uma tentativa.
 
-    - ``avg_power_w`` = energia / tempo da tarefa (potência média efetiva, em W);
+    - ``avg_power_w`` = energia medida / tempo da tarefa (potência média efetiva, em W);
     - ``grid_intensity_gco2_per_kwh`` = emissões / energia (intensidade implícita da rede);
-    - ``energy_source`` = ``measured`` quando o CodeCarbon trouxe energia; ``None`` sem medição.
-      O CodeCarbon não mede TPU: a origem ``estimated_*`` entra com o suporte a TPU (B9).
+    - ``tpu_energy_kwh_est`` = ``tpu_power_w`` × tempo, só quando a tarefa rodou em TPU. É um teto
+      (TDP) e fica separado de ``energy_kwh``: o CodeCarbon não mede TPU e as duas não se somam;
+    - ``energy_source`` = ``estimated_tdp`` quando há estimativa de TPU; senão ``measured`` se o
+      CodeCarbon trouxe energia; ``None`` sem medição.
     Divisões sem energia ou tempo positivos ficam vazias em vez de 0.
     """
     energy_kwh = _positive_float(resources.get("energy_kwh"))
     time_sec = _positive_float(resources.get("task_time_sec"))
     emissions_kg = _positive_float(resources.get("emissions_kg_co2"))
+    power_w = _positive_float(tpu_power_w)
+    tpu_energy_kwh = power_w * time_sec / 3.6e6 if accelerator_type == "TPU" and power_w and time_sec else None
+    if tpu_energy_kwh is not None:
+        energy_source = "estimated_tdp"
+    else:
+        energy_source = "measured" if resources.get("energy_kwh") is not None else None
     return {
         "accelerator_type": accelerator_type,
-        "energy_source": "measured" if resources.get("energy_kwh") is not None else None,
+        "energy_source": energy_source,
         "avg_power_w": energy_kwh * 3.6e6 / time_sec if energy_kwh and time_sec else None,
+        "tpu_energy_kwh_est": tpu_energy_kwh,
         "grid_intensity_gco2_per_kwh": emissions_kg * 1000 / energy_kwh if emissions_kg and energy_kwh else None,
         "period_seconds": PERIOD_SECONDS,
         "schema_version": SUMMARY_SCHEMA_VERSION,
@@ -375,7 +388,7 @@ def append_workflow_csv_rows(
                     "cpu_time_sec": resources.get("cpu_time_sec"),
                     "cpu_gflops_per_core": resources.get("cpu_gflops_per_core"),
                     **{column: resources.get(column) for column in CODECARBON_COLUMNS},
-                    **derived_summary_fields(resources, accelerator_type),
+                    **derived_summary_fields(resources, accelerator_type, context_values.get("tpu_power_w")),
                     # "resources_json": json.dumps(resources, ensure_ascii=False, sort_keys=True),
                     # "evaluation_json": json.dumps(metrics.get("evaluation", {}), ensure_ascii=False, sort_keys=True),
                     # "artifacts_json": json.dumps(attempt.artifacts, ensure_ascii=False, sort_keys=True),
@@ -405,6 +418,7 @@ def legacy_result_context(result: dict[str, Any]) -> dict[str, Any]:
     return {
         **machine,
         **resolve_price(machine),
+        **tpu_power_profile(machine),
         "parallel_workers": result.get("execution", {}).get("parallel_workers"),
         "grid_params": {name: value for name, value in params.items() if value is not None},
     }
