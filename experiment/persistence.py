@@ -70,6 +70,48 @@ def codecarbon_summary_fields(row: Mapping[str, Any] | None) -> dict[str, Any]:
     return {column: row.get(source) for source, column in CODECARBON_COLUMN_MAP.items()}
 
 
+# Período t do modelo MILP (decisão D4: 60 s) e versão do esquema do summary.
+PERIOD_SECONDS = 60
+SUMMARY_SCHEMA_VERSION = "2.0"
+
+# Colunas derivadas de dados já medidos (D2, D4, D10).
+DERIVED_COLUMNS = (
+    "accelerator_type", "energy_source", "avg_power_w",
+    "grid_intensity_gco2_per_kwh", "period_seconds", "schema_version",
+)
+
+
+def _positive_float(value: Any) -> float | None:
+    """``value`` como float > 0; ``None`` para vazio, texto inválido, zero ou negativo."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def derived_summary_fields(resources: Mapping[str, Any], accelerator_type: str) -> dict[str, Any]:
+    """Campos derivados de energia, tempo e emissões de uma tentativa.
+
+    - ``avg_power_w`` = energia / tempo da tarefa (potência média efetiva, em W);
+    - ``grid_intensity_gco2_per_kwh`` = emissões / energia (intensidade implícita da rede);
+    - ``energy_source`` = ``measured`` quando o CodeCarbon trouxe energia; ``None`` sem medição.
+      O CodeCarbon não mede TPU: a origem ``estimated_*`` entra com o suporte a TPU (B9).
+    Divisões sem energia ou tempo positivos ficam vazias em vez de 0.
+    """
+    energy_kwh = _positive_float(resources.get("energy_kwh"))
+    time_sec = _positive_float(resources.get("task_time_sec"))
+    emissions_kg = _positive_float(resources.get("emissions_kg_co2"))
+    return {
+        "accelerator_type": accelerator_type,
+        "energy_source": "measured" if resources.get("energy_kwh") is not None else None,
+        "avg_power_w": energy_kwh * 3.6e6 / time_sec if energy_kwh and time_sec else None,
+        "grid_intensity_gco2_per_kwh": emissions_kg * 1000 / energy_kwh if emissions_kg and energy_kwh else None,
+        "period_seconds": PERIOD_SECONDS,
+        "schema_version": SUMMARY_SCHEMA_VERSION,
+    }
+
+
 GRID_PARAM_NAMES = (
     "learning_rate", "batch_size", "optimizer", "dropout",
     "seed", "environment", "num_epochs", "max_seq_length",
@@ -264,7 +306,8 @@ def append_workflow_csv_rows(
         "dataset_chunk_count", "dataset_train_samples", "dataset_valid_samples",
         "dataset_test_samples",
         "total_gflops",
-        *CODECARBON_COLUMNS,
+        *CODECARBON_COLUMNS, 
+        *DERIVED_COLUMNS,
         # "resources_json", "evaluation_json", "artifacts_json",
         "error_type", "root_error_type", "failure_stage", "error",
         "is_infra_error", "attempt_count", "is_final_attempt",
@@ -274,6 +317,7 @@ def append_workflow_csv_rows(
     write_header = not csv_path.exists()
     definitions = {task.task_id: task for task in definition.tasks} if definition else {}
     dataset_summary = _extract_dataset_summary_from_workflow(workflow)
+    accelerator_type = _resolve_summary_device_type(device_type)
 
     with open(csv_path, "a", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=headers)
@@ -319,6 +363,7 @@ def append_workflow_csv_rows(
                     "dataset_test_samples": dataset_summary.get("dataset_test_samples"),
                     "total_gflops": resources.get("total_gflops"),
                     **{column: resources.get(column) for column in CODECARBON_COLUMNS},
+                    **derived_summary_fields(resources, accelerator_type),
                     # "resources_json": json.dumps(resources, ensure_ascii=False, sort_keys=True),
                     # "evaluation_json": json.dumps(metrics.get("evaluation", {}), ensure_ascii=False, sort_keys=True),
                     # "artifacts_json": json.dumps(attempt.artifacts, ensure_ascii=False, sort_keys=True),
