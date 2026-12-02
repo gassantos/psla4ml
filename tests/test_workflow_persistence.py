@@ -712,3 +712,14 @@ def test_summary_records_the_gflops_source(monkeypatch, tmp_path):
 
     assert float(row["total_gflops"]) == 700.0
     assert row["gflops_source"] == "profiled_extrapolated"
+
+
+def test_summary_records_cpu_time_and_benchmark_used_for_equivalent_gflops(monkeypatch, tmp_path):
+    row = _summary_row_for(monkeypatch, tmp_path, {
+        "total_gflops": 40.0, "gflops_source": "cpu_time_equivalent",
+        "cpu_time_sec": 4.0, "cpu_gflops_per_core": 10.0,
+    })
+
+    assert float(row["cpu_time_sec"]) == 4.0
+    assert float(row["cpu_gflops_per_core"]) == 10.0
+    assert row["gflops_source"] == "cpu_time_equivalent"

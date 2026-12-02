@@ -442,3 +442,83 @@ def test_summary_codecarbon_columns_are_empty_when_the_tracker_gives_no_row(tmp_
     with open(csv_path, newline="", encoding="utf-8") as file:
         (row,) = csv.DictReader(file)
     assert all(row[column] == "" for column in CODECARBON_COLUMNS)
+
+
+def _busy_cpu(seconds):
+    end = time.process_time() + seconds
+    while time.process_time() < end:
+        pass
+
+
+def _measure(task, **collector_options):
+    collector = TaskTelemetryCollector(
+        enable_emissions=False, prewarm_cuda_probe=False, sample_interval_sec=0.02, **collector_options,
+    )
+    _, metrics, error = collector.measure(task)
+    assert error is None
+    return metrics
+
+
+def test_task_without_tensors_gets_cpu_time_equivalent_gflops():
+    metrics = _measure(lambda: _busy_cpu(0.3) or {}, cpu_gflops_provider=lambda: 10.0)
+
+    assert metrics["cpu_time_sec"] >= 0.25
+    assert metrics["cpu_gflops_per_core"] == 10.0
+    assert metrics["total_gflops"] == pytest.approx(metrics["cpu_time_sec"] * 10.0)
+    assert metrics["gflops_source"] == "cpu_time_equivalent"
+
+
+def test_task_that_reports_its_own_gflops_is_not_overridden():
+    task = lambda: {"metrics": {"resources": {"total_gflops": 700.0, "gflops_source": "profiled_full_step"}}}  # noqa: E731
+
+    metrics = _measure(task, cpu_gflops_provider=lambda: 10.0)
+
+    assert "total_gflops" not in metrics and "gflops_source" not in metrics
+    assert metrics["cpu_time_sec"] >= 0
+
+
+def test_no_cpu_benchmark_means_no_equivalent_gflops():
+    metrics = _measure(dict, cpu_gflops_provider=lambda: None)
+
+    assert metrics["cpu_gflops_per_core"] is None
+    assert "total_gflops" not in metrics
+
+
+def test_cpu_time_includes_subprocesses_started_by_the_task():
+    import subprocess
+    import sys
+
+    script = "import time; end = time.process_time() + 0.6\nwhile time.process_time() < end: pass"
+    metrics = _measure(
+        lambda: subprocess.run([sys.executable, "-c", script], check=True) and {},
+        cpu_gflops_provider=lambda: 1.0,
+    )
+
+    assert metrics["cpu_time_sec"] >= 0.4
+
+
+def test_cpu_time_ignores_children_that_existed_before_the_task():
+    import subprocess
+    import sys
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+    try:
+        metrics = _measure(lambda: time.sleep(0.2) or {}, cpu_gflops_provider=lambda: 1.0)
+    finally:
+        child.kill()
+        child.wait()
+
+    assert metrics["cpu_time_sec"] < 0.2
+
+
+def test_executor_fills_equivalent_gflops_for_tasks_that_do_not_report_them():
+    telemetry = TaskTelemetryCollector(
+        enable_emissions=False, prewarm_cuda_probe=False, cpu_gflops_provider=lambda: 5.0,
+    )
+    definition = ExperimentDefinition("workflow", (TaskDefinition("ingest", "Ingerir"),))
+    executor = SequentialWorkflowExecutor({"ingest": lambda: _busy_cpu(0.1) or {}}, telemetry=telemetry)
+
+    resources = executor.execute(definition).tasks[0].attempts[0].metrics["resources"]
+
+    assert resources["gflops_source"] == "cpu_time_equivalent"
+    assert resources["total_gflops"] == pytest.approx(resources["cpu_time_sec"] * 5.0)

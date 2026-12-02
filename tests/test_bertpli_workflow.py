@@ -159,3 +159,21 @@ def test_training_gflops_without_steps_is_a_sampled_lower_bound(tmp_path):
 
     assert resources["total_gflops"] == 21.0
     assert resources["gflops_source"] == "profiled_sampled"
+
+
+def test_training_gflops_keeps_the_full_step_source_declared_by_the_profile(tmp_path):
+    resources = _profiled_training(tmp_path, {
+        "total_gflops": 21.0, "avg_gflops_per_batch": 7.0, "actual_training_steps": 100,
+        "actual_total_gflops": 700.0, "gflops_source": "profiled_full_step",
+    })
+
+    assert resources["total_gflops"] == 700.0
+    assert resources["gflops_source"] == "profiled_full_step"
+
+
+def test_profile_without_source_is_forward_only_even_when_extrapolated(tmp_path):
+    resources = _profiled_training(tmp_path, {
+        "total_gflops": 21.0, "avg_gflops_per_batch": 7.0, "actual_training_steps": 50,
+    })
+
+    assert resources["gflops_source"] == "profiled_extrapolated"
