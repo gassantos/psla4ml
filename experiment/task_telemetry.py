@@ -14,7 +14,7 @@ import torch
 from codecarbon import EmissionsTracker  # type: ignore
 
 from .helpers import METRICS_DIR, compute_cost_usd
-from .persistence import append_emissions_row
+from .persistence import append_emissions_row, codecarbon_summary_fields
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ class TaskTelemetryCollector:
         attempt_id: str | None = None,
         experiment_run_id: str | None = None,
         experiment_name: str | None = None,
-    ) -> tuple[dict[str, Any], dict[str, float | None], Exception | None]:
+    ) -> tuple[dict[str, Any], dict[str, Any], Exception | None]:
         """Executa a tarefa e retorna sua saida junto das metricas observadas."""
         # Mede desde o início da tentativa instrumentada para manter
         # coerência com started_at/completed_at do workflow.
@@ -89,8 +89,9 @@ class TaskTelemetryCollector:
             sampler.join(timeout=2)
 
         energy_kwh, emissions_kg_co2, water_litter = self._stop_tracker(tracker)
+        raw_emissions_row = _emissions_row(tracker)
         emissions_row = _label_emissions_row(
-            _emissions_row(tracker), experiment_run_id, attempt_id, experiment_name
+            raw_emissions_row, experiment_run_id, attempt_id, experiment_name
         )
         gpu = _gpu_metrics()
         elapsed = time.perf_counter() - started
@@ -106,6 +107,7 @@ class TaskTelemetryCollector:
             "cost_usd": compute_cost_usd(
                 energy_kwh, elapsed, self._environment_cost_per_hour_usd
             ),
+            **codecarbon_summary_fields(raw_emissions_row),
         }
         # Fora da janela medida: gravar o CSV nem trava o worker nem entra em task_time_sec.
         self._persist_emissions(emissions_row)

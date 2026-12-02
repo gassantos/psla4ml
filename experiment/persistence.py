@@ -36,6 +36,40 @@ CONTEXT_COLUMNS = (
     "configured_environment", "resource_machine_name",
     "cpu_count", "gpu_count", "gpu_model", "disk_total_gb", "disk_free_gb",
 )
+# Coluna do CodeCarbon (emissions_*.csv) -> coluna do experiment_summary (BL D2/D5/D10).
+# Unidades explícitas no nome; a linha completa segue no emissions_*.csv, ligada por attempt_id.
+CODECARBON_COLUMN_MAP = {
+    "cpu_power": "cpu_power_w",
+    "gpu_power": "gpu_power_w",
+    "ram_power": "ram_power_w",
+    "cpu_energy": "cpu_energy_kwh",
+    "gpu_energy": "gpu_energy_kwh",
+    "ram_energy": "ram_energy_kwh",
+    "cpu_model": "cpu_model",
+    "ram_total_size": "ram_total_gb",
+    "ram_used_gb": "ram_used_gb",
+    "cpu_utilization_percent": "cpu_utilization_percent",
+    "gpu_utilization_percent": "gpu_utilization_percent",
+    "ram_utilization_percent": "ram_utilization_percent",
+    "country_iso_code": "country_iso_code",
+    "cloud_provider": "cloud_provider",
+    "cloud_region": "cloud_region",
+    "on_cloud": "on_cloud",
+    "pue": "pue",
+    "wue": "wue",
+    "tracking_mode": "tracking_mode",
+    "codecarbon_version": "codecarbon_version",
+}
+CODECARBON_COLUMNS = tuple(CODECARBON_COLUMN_MAP.values())
+
+
+def codecarbon_summary_fields(row: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Campos do CodeCarbon que vão ao ``experiment_summary``; vazio se não houve linha."""
+    if not row:
+        return {}
+    return {column: row.get(source) for source, column in CODECARBON_COLUMN_MAP.items()}
+
+
 GRID_PARAM_NAMES = (
     "learning_rate", "batch_size", "optimizer", "dropout",
     "seed", "environment", "num_epochs", "max_seq_length",
@@ -230,6 +264,7 @@ def append_workflow_csv_rows(
         "dataset_chunk_count", "dataset_train_samples", "dataset_valid_samples",
         "dataset_test_samples",
         "total_gflops",
+        *CODECARBON_COLUMNS,
         # "resources_json", "evaluation_json", "artifacts_json",
         "error_type", "root_error_type", "failure_stage", "error",
         "is_infra_error", "attempt_count", "is_final_attempt",
@@ -283,6 +318,7 @@ def append_workflow_csv_rows(
                     "dataset_valid_samples": dataset_summary.get("dataset_valid_samples"),
                     "dataset_test_samples": dataset_summary.get("dataset_test_samples"),
                     "total_gflops": resources.get("total_gflops"),
+                    **{column: resources.get(column) for column in CODECARBON_COLUMNS},
                     # "resources_json": json.dumps(resources, ensure_ascii=False, sort_keys=True),
                     # "evaluation_json": json.dumps(metrics.get("evaluation", {}), ensure_ascii=False, sort_keys=True),
                     # "artifacts_json": json.dumps(attempt.artifacts, ensure_ascii=False, sort_keys=True),
