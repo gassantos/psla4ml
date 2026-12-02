@@ -501,14 +501,27 @@ def test_cpu_time_ignores_children_that_existed_before_the_task():
     import subprocess
     import sys
 
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+    # O filho já existe e gasta CPU durante a tarefa; se fosse contado, cpu_time_sec passaria de ~0,8 s.
+    busy = "import time\nend = time.process_time() + 30\nwhile time.process_time() < end: pass"
+    child = subprocess.Popen([sys.executable, "-c", busy])
     try:
-        metrics = _measure(lambda: time.sleep(0.2) or {}, cpu_gflops_provider=lambda: 1.0)
+        time.sleep(0.3)  # deixa o filho começar a girar antes da medição
+        metrics = _measure(lambda: time.sleep(1.0) or {}, cpu_gflops_provider=lambda: 1.0)
     finally:
         child.kill()
         child.wait()
 
-    assert metrics["cpu_time_sec"] < 0.2
+    assert metrics["cpu_time_sec"] < 0.3
+
+
+def test_idle_task_does_not_show_the_sampler_cpu_as_task_cpu():
+    collector = TaskTelemetryCollector(
+        enable_emissions=False, prewarm_cuda_probe=False, cpu_gflops_provider=lambda: 1.0,
+    )  # intervalo padrão de amostragem
+
+    _, metrics, _ = collector.measure(lambda: time.sleep(1.0) or {})
+
+    assert metrics["cpu_time_sec"] < 0.1
 
 
 def test_executor_fills_equivalent_gflops_for_tasks_that_do_not_report_them():
