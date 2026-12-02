@@ -21,12 +21,16 @@ import argparse
 import json
 import logging
 import os
+
 import torch
 
-from utils.paths import PathManager  # configura HF_HOME antes de qualquer import transformers
-from utils.config import create_config
 from tools.init_tool import init_all
 from tools.poolout_tool import pool_out
+from tools.profiling import profiling_path_for
+from utils.config import create_config
+from utils.paths import (
+    PathManager,  # configura HF_HOME antes de qualquer import transformers
+)
 
 # Raiz do projeto no sys.path para executar script
 sys.path.insert(0, str(PathManager.get_projectdir()))
@@ -72,14 +76,13 @@ def main():
     result_path = Path(args.result)
     PathManager.ensure_dir(result_path.parent)
 
-    outputs = pool_out(parameters, config, gpu_list, args.result)
+    outputs = pool_out(
+        parameters, config, gpu_list, args.result, profile_path=profiling_path_for(args.result),
+    )
     logger.info("Total de outputs gerados: %d", outputs)
 
     with open(result_path, "w", encoding="utf-8") as out_file:
-        for output in outputs:
-            out_file.write(
-                json.dumps({"id_": output[0], "res": output[1]}, ensure_ascii=False) + "\n"
-            )
+        out_file.writelines(json.dumps({"id_": output[0], "res": output[1]}, ensure_ascii=False) + "\n" for output in outputs)
 
 
 if __name__ == "__main__":

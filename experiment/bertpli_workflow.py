@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.eval_tool import compute_metrics, parse_gru_results
+from tools.profiling import read_inference_profile
 
 from .helpers import load_config
 from .workflow import (
@@ -217,7 +218,8 @@ def build_bertpli_task_functions(
             *_python_module("scripts.poolout"), "--config", config.poolout_config,
             "--checkpoint", config.bert_checkpoint, "--result", config.poolout_result, *gpu_args,
         ])
-        return {"artifacts": {"poolout": config.poolout_result}}
+        return {"metrics": {"resources": read_inference_profile(config.poolout_result)},
+            "artifacts": {"poolout": config.poolout_result}}
 
     def convert(source: str, target: str) -> Callable[[], dict[str, Any]]:
         def task() -> dict[str, Any]:
@@ -238,7 +240,8 @@ def build_bertpli_task_functions(
             *_python_module("scripts.test"), "--config", config.rnn_config,
             "--checkpoint", config.rnn_checkpoint, "--result", config.test_result, *gpu_args,
         ])
-        return {"artifacts": {"predictions": config.test_result}}
+        return {"metrics": {"resources": read_inference_profile(config.test_result)},
+            "artifacts": {"predictions": config.test_result}}
 
     def evaluate() -> dict[str, Any]:
         parse_gru_results(config.test_result, config.parsed_result)

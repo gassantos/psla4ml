@@ -6,6 +6,7 @@ import logging
 from timeit import default_timer as timer
 
 from tools.eval_tool import gen_time_str, output_value
+from tools.profiling import BatchFlopsProfiler
 from utils.device import get_device, move_batch_to_device, prepare_data_loader
 
 logger = logging.getLogger(__name__)
@@ -33,12 +34,14 @@ def load_state_keywise(model, pretrained_dict):
     return model
 
 
-def pool_out(parameters, config, gpu_list, _outname):
+def pool_out(parameters, config, gpu_list, _outname, profile_path=None):
+    """Extração de embeddings; com ``profile_path``, grava os FLOPs amostrados (ver ``tools.profiling``)."""
     model = parameters["model"]
     dataset = parameters["test_dataset"]
     model.eval()
     device = get_device()
     dataset = prepare_data_loader(dataset, device)
+    flops_profiler = BatchFlopsProfiler(device) if profile_path is not None else None
 
     acc_result = None
     total_loss = 0
@@ -55,7 +58,11 @@ def pool_out(parameters, config, gpu_list, _outname):
     for step, data in enumerate(dataset):
         data = move_batch_to_device(data, device)
 
-        results = model(data, config, gpu_list, acc_result, "poolout")
+        if flops_profiler is None:
+            results = model(data, config, gpu_list, acc_result, "poolout")
+        else:
+            with flops_profiler.batch(step):
+                results = model(data, config, gpu_list, acc_result, "poolout")
         result = result + results["output"]
         logger.info(f"Result: {results}")
         cnt += 1
@@ -81,6 +88,9 @@ def pool_out(parameters, config, gpu_list, _outname):
     if step == -1:
         logger.error("There is no data given to the model in this epoch, check your data.")
         raise NotImplementedError
+
+    if flops_profiler is not None:
+        flops_profiler.write(profile_path, total_batches=step + 1)
 
     delta_t = timer() - start_time
     output_info = "Pool_Out"
