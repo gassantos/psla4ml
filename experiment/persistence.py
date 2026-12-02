@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .helpers import METRICS_DIR, hardware_info
+from .helpers import METRICS_DIR, cloud_identity, hardware_info
 from .workflow import (
     ExperimentDefinition,
     ExperimentRun,
@@ -34,6 +34,7 @@ _EMISSIONS_LOCK_TIMEOUT_SEC = 30.0
 CONTEXT_COLUMNS = (
     "parallel_workers", "selected_environment",
     "configured_environment", "resource_machine_name",
+    "environment_type", "provider", "instance_type", "region", "zone", "cloud_identity_source",
     "cpu_count", "gpu_count", "gpu_model", "vram_total_gb", "tpu_count", "tpu_model",
     "ram_total_gb", "ram_available_gb", "disk_total_gb", "disk_free_gb",
 )
@@ -399,6 +400,7 @@ def legacy_result_context(result: dict[str, Any]) -> dict[str, Any]:
         "seed": result.get("experiment", {}).get("seed"),
     }
     return {
+        **cloud_identity(),
         **hardware_info(),
         "parallel_workers": result.get("execution", {}).get("parallel_workers"),
         "grid_params": {name: value for name, value in params.items() if value is not None},

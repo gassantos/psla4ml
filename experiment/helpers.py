@@ -15,6 +15,8 @@ import platform
 import re
 import shutil
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from functools import lru_cache
 from typing import Any
@@ -197,6 +199,83 @@ def hardware_info() -> dict[str, Any]:
     }
 
 
+# Servidor de metadados do GCE (também alcançável nas VMs do Colab). Endereço IP, sem DNS, e sem
+# proxy: o endereço é link-local e um proxy do sistema não o alcançaria.
+_METADATA_BASE_URL = "http://169.254.169.254/computeMetadata/v1/instance/"
+_METADATA_TIMEOUT_SEC = 0.25
+# Com esta variável (qualquer valor não vazio) a sondagem de rede é pulada; os testes a definem.
+SKIP_CLOUD_PROBE_ENV = "PSLA4ML_SKIP_CLOUD_PROBE"
+_CLOUD_ENVIRONMENT_TYPES = {"COLAB": "COLAB", "GCP": "GCP_STD", "GCP_STD": "GCP_STD", "LOCAL": "LOCAL"}
+_ZONE_PATTERN = re.compile(r"^([a-z]+-[a-z]+\d+)-[a-z]$")
+
+
+def _read_gce_metadata(path: str) -> str | None:
+    """Valor de ``instance/<path>`` no servidor de metadados; ``None`` se inacessível."""
+    request = urllib.request.Request(_METADATA_BASE_URL + path, headers={"Metadata-Flavor": "Google"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=_METADATA_TIMEOUT_SEC) as response:
+            return response.read().decode("utf-8").strip() or None
+    except (OSError, ValueError):  # URLError, timeout e recusa de conexão são OSError
+        return None
+
+
+def _last_segment(value: str | None) -> str | None:
+    """``projects/1/zones/us-west4-a`` -> ``us-west4-a``."""
+    return value.rsplit("/", 1)[-1] if value else None
+
+
+@lru_cache(maxsize=1)
+def cloud_identity() -> dict[str, Any]:
+    """Onde a execução ocorre, nas colunas do ``experiment_summary`` e do catálogo (D1/D6).
+
+    Prioridade por campo: variável ``PSLA4ML_*`` declarada pelo usuário, depois o servidor de
+    metadados do GCE (que também responde no Colab), depois a detecção por variáveis de ambiente.
+    ``cloud_identity_source`` registra a origem: ``env``, ``metadata`` ou ``detected``. Campos que
+    não puderem ser obtidos ficam ``None``, nunca inventados. ``environment_type``: ``COLAB``,
+    ``GCP_STD`` ou ``LOCAL`` (``AWS``/``AZURE`` quando detectados).
+    """
+    overrides = {
+        name: (os.getenv(f"PSLA4ML_{name.upper()}") or "").strip() or None
+        for name in ("environment_type", "provider", "instance_type", "region", "zone")
+    }
+    detected = detect_execution_environment()
+    zone, instance_type = overrides["zone"], overrides["instance_type"]
+
+    on_gce = False
+    if not os.getenv(SKIP_CLOUD_PROBE_ENV) and (zone is None or instance_type is None):
+        probed_zone = _last_segment(_read_gce_metadata("zone"))
+        if probed_zone is not None:
+            on_gce = True
+            zone = zone or probed_zone
+            instance_type = instance_type or _last_segment(_read_gce_metadata("machine-type"))
+
+    environment_type = overrides["environment_type"]
+    if environment_type is None:
+        environment_type = "GCP_STD" if on_gce and detected == "LOCAL" else detected
+        environment_type = _CLOUD_ENVIRONMENT_TYPES.get(environment_type, environment_type)
+    is_gcp = environment_type in {"COLAB", "GCP_STD"} or on_gce
+    provider = overrides["provider"] or ("gcp" if is_gcp else detected.lower() if detected != "LOCAL" else "local")
+
+    zone_match = _ZONE_PATTERN.match(zone or "")
+    region = overrides["region"] or (zone_match.group(1) if zone_match else None)
+
+    if any(overrides.values()):
+        source = "env"
+    elif on_gce:
+        source = "metadata"
+    else:
+        source = "detected"
+    return {
+        "environment_type": environment_type,
+        "provider": provider,
+        "instance_type": instance_type,
+        "region": region,
+        "zone": zone,
+        "cloud_identity_source": source,
+    }
+
+
 def execution_context() -> dict[str, Any]:
     """Ambiente, máquina e hardware onde a execução ocorre, nas colunas do ``experiment_summary``."""
     machine_name = get_machine_name()
@@ -204,6 +283,7 @@ def execution_context() -> dict[str, Any]:
         "selected_environment": machine_name,
         "configured_environment": detect_execution_environment(),
         "resource_machine_name": machine_name,
+        **cloud_identity(),
         **hardware_info(),
     }
 
