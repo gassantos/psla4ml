@@ -13,6 +13,7 @@ from torch.utils.tensorboard import SummaryWriter
 from transformers import get_linear_schedule_with_warmup
 
 from tools.eval_tool import gen_time_str, output_value, valid
+from tools.profiling import GFLOPS_SOURCE_FULL_STEP
 from utils.device import (
     get_device,
     prepare_data_loader,
@@ -353,6 +354,8 @@ def train(parameters, config, gpu_list):
                 "total_gflops": profiling_metrics["total_flops"] / 1e9,
                 "avg_gflops_per_batch": profiling_metrics["avg_flops_per_batch"] / 1e9,
                 "actual_total_gflops": profiling_metrics["avg_flops_per_batch"] / 1e9 * actual_training_steps,
+                # Passo completo (forward + backward); arquivos sem esta chave medem só o forward.
+                "gflops_source": GFLOPS_SOURCE_FULL_STEP,
             }, f, indent=2)
 
         logger.info(

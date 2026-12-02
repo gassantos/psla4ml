@@ -13,7 +13,9 @@ import psutil  # type: ignore
 import torch
 from codecarbon import EmissionsTracker  # type: ignore
 
-from .helpers import METRICS_DIR, compute_cost_usd
+from tools.profiling import GFLOPS_SOURCE_CPU_TIME
+
+from .helpers import METRICS_DIR, compute_cost_usd, cpu_gflops_per_core
 from .persistence import append_emissions_row, codecarbon_summary_fields
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,7 @@ class TaskTelemetryCollector:
         emissions_output_dir: Path | None = None,
         prewarm_cuda_probe: bool = True,
         tracking_mode: str = "process",
+        cpu_gflops_provider: Callable[[], float | None] | None = None,
     ) -> None:
         if tracking_mode not in _TRACKING_MODES:
             raise ValueError(f"tracking_mode deve ser um de {sorted(_TRACKING_MODES)}: {tracking_mode!r}")
@@ -51,6 +54,8 @@ class TaskTelemetryCollector:
         # Evita inflar a primeira tarefa com custo de inicialização de probe CUDA.
         if prewarm_cuda_probe and _cuda_available():
             _warmup_cuda_runtime()
+        # GFLOP/s por núcleo da CPU, medido aqui para não entrar na janela de nenhuma tarefa.
+        self._cpu_gflops_per_core = (cpu_gflops_provider or cpu_gflops_per_core)()
 
     def measure(
         self,
@@ -75,8 +80,15 @@ class TaskTelemetryCollector:
             args=(process, samples, stop_sampling, self._sample_interval_sec),
             daemon=True,
         )
+        cpu_meter = _CpuTimeMeter(process)
+        cpu_sampler = threading.Thread(
+            target=_sample_cpu_time,
+            args=(cpu_meter, stop_sampling, self._sample_interval_sec),
+            daemon=True,
+        )
         tracker = self._start_tracker(task_id, experiment_run_id)
         sampler.start()
+        cpu_sampler.start()
         output: dict[str, Any] = {}
         error: Exception | None = None
         try:
@@ -87,6 +99,7 @@ class TaskTelemetryCollector:
             _synchronize_cuda()
             stop_sampling.set()
             sampler.join(timeout=2)
+            cpu_sampler.join(timeout=2)
 
         energy_kwh, emissions_kg_co2, water_litter = self._stop_tracker(tracker)
         raw_emissions_row = _emissions_row(tracker)
@@ -108,10 +121,25 @@ class TaskTelemetryCollector:
                 energy_kwh, elapsed, self._environment_cost_per_hour_usd
             ),
             **codecarbon_summary_fields(raw_emissions_row),
+            **self._cpu_work_metrics(cpu_meter.total(), output),
         }
         # Fora da janela medida: gravar o CSV nem trava o worker nem entra em task_time_sec.
         self._persist_emissions(emissions_row)
         return output, metrics, error
+
+    def _cpu_work_metrics(self, cpu_time_sec: float, output: Mapping[str, Any]) -> dict[str, Any]:
+        """Tempo de CPU da tarefa e, se ela não informou FLOPs, o ``total_gflops`` equivalente em CPU.
+
+        Tarefas sem tensores (ingestão, conversão, avaliação) não passam pelo profiler. O trabalho
+        delas é ``tempo de CPU (núcleo·s) × GFLOP/s sustentado por núcleo``. Tarefas que trazem o
+        próprio ``total_gflops`` (treino, inferência perfilada) não são alteradas.
+        """
+        metrics: dict[str, Any] = {"cpu_time_sec": cpu_time_sec, "cpu_gflops_per_core": self._cpu_gflops_per_core}
+        task_resources = (output.get("metrics") or {}).get("resources") or {}
+        if task_resources.get("total_gflops") is None and self._cpu_gflops_per_core is not None:
+            metrics["total_gflops"] = cpu_time_sec * self._cpu_gflops_per_core
+            metrics["gflops_source"] = GFLOPS_SOURCE_CPU_TIME
+        return metrics
 
     def _persist_emissions(self, row: Mapping[str, Any] | None) -> None:
         if row is None:
@@ -158,6 +186,51 @@ class TaskTelemetryCollector:
             return _numeric(energy), _numeric(emissions), _numeric(water)
         except Exception:  # noqa: BLE001
             return None, None, None
+
+
+class _CpuTimeMeter:
+    """Tempo de CPU (usuário + sistema) do processo e dos filhos criados durante a medição.
+
+    Os filhos são amostrados enquanto vivem: ``children_user/system`` do ``psutil`` só existe no
+    Linux, e as tarefas do workflow BERT-PLI rodam como subprocessos. Filhos que já existiam no
+    início são ignorados; o último valor visto de cada filho é o que conta.
+    """
+
+    def __init__(self, process: psutil.Process) -> None:
+        self._process = process
+        self._base = _cpu_seconds(process)
+        self._ignored = {key for key, _ in _live_children(process)}
+        self._children: dict[tuple[int, float], float] = {}
+
+    def sample(self) -> None:
+        for key, child in _live_children(self._process):
+            if key not in self._ignored:
+                self._children[key] = max(self._children.get(key, 0.0), _cpu_seconds(child))
+
+    def total(self) -> float:
+        self.sample()
+        return max(_cpu_seconds(self._process) - self._base, 0.0) + sum(self._children.values())
+
+
+def _live_children(process: psutil.Process) -> list[tuple[tuple[int, float], psutil.Process]]:
+    try:
+        return [((child.pid, child.create_time()), child) for child in process.children(recursive=True)]
+    except psutil.Error:
+        return []
+
+
+def _cpu_seconds(process: psutil.Process) -> float:
+    try:
+        times = process.cpu_times()
+        return float(times.user + times.system)
+    except psutil.Error:
+        return 0.0
+
+
+def _sample_cpu_time(meter: _CpuTimeMeter, stop: threading.Event, interval_sec: float) -> None:
+    while not stop.is_set():
+        meter.sample()
+        stop.wait(interval_sec)
 
 
 def _emissions_row(tracker: Any | None) -> Mapping[str, Any] | None:

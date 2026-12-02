@@ -39,14 +39,16 @@ import logging
 import os
 import shutil
 import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import psutil
 
-from experiment.helpers import normalize_environment_label
+from experiment.helpers import (
+    benchmark_cpu_gflops_per_core,
+    normalize_environment_label,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,38 +76,6 @@ class LocalHardwareSpec:
     cpu_gflops_per_core: float | None = None
     tpu_core_count: int = 0
     tpu_version: str | None = None
-
-
-def benchmark_cpu_gflops_per_core(matrix_size: int = 512, repeats: int = 3) -> float:
-    """Mede o poder de processamento REAL da CPU local via multiplicação de matrizes.
-
-    Executa ``repeats`` multiplicações de matrizes quadradas
-    ``matrix_size x matrix_size`` (numpy/BLAS) e calcula o throughput médio
-    em GFLOPS, dividido pelo número de núcleos físicos — uma medição real
-    (não uma constante de catálogo). BLAS pode paralelizar entre núcleos;
-    dividir pelo total de núcleos físicos dá uma estimativa por núcleo sob
-    utilização plena.
-
-    Returns:
-        GFLOPS por núcleo medidos empiricamente nesta máquina.
-    """
-    import numpy as np
-
-    a = np.random.rand(matrix_size, matrix_size)
-    b = np.random.rand(matrix_size, matrix_size)
-    np.dot(a, b)  # warm-up (alocação/cache)
-
-    elapsed = 0.0
-    for _ in range(repeats):
-        start = time.perf_counter()
-        np.dot(a, b)
-        elapsed += time.perf_counter() - start
-    avg_seconds = elapsed / repeats
-
-    flops = 2 * (matrix_size ** 3)  # multiplicação de matrizes n×n: 2n³ FLOPs
-    gflops_total = (flops / avg_seconds) / 1e9
-    cores = psutil.cpu_count(logical=False) or psutil.cpu_count(logical=True) or 1
-    return gflops_total / cores
 
 
 def detect_local_tpu() -> int:

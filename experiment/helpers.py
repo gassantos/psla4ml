@@ -14,6 +14,7 @@ import os
 import platform
 import re
 import shutil
+import time
 from datetime import datetime
 from functools import lru_cache
 from typing import Any
@@ -205,6 +206,48 @@ def execution_context() -> dict[str, Any]:
         "resource_machine_name": machine_name,
         **hardware_info(),
     }
+
+
+def benchmark_cpu_gflops_per_core(matrix_size: int = 512, repeats: int = 3) -> float:
+    """Mede o poder de processamento REAL da CPU local via multiplicação de matrizes.
+
+    Executa ``repeats`` multiplicações de matrizes quadradas
+    ``matrix_size x matrix_size`` (numpy/BLAS) e calcula o throughput médio
+    em GFLOPS, dividido pelo número de núcleos físicos — uma medição real
+    (não uma constante de catálogo). BLAS pode paralelizar entre núcleos;
+    dividir pelo total de núcleos físicos dá uma estimativa por núcleo sob
+    utilização plena.
+
+    Returns:
+        GFLOPS por núcleo medidos empiricamente nesta máquina.
+    """
+    import numpy as np
+
+    a = np.random.rand(matrix_size, matrix_size)
+    b = np.random.rand(matrix_size, matrix_size)
+    np.dot(a, b)  # warm-up (alocação/cache)
+
+    elapsed = 0.0
+    for _ in range(repeats):
+        start = time.perf_counter()
+        np.dot(a, b)
+        elapsed += time.perf_counter() - start
+    avg_seconds = elapsed / repeats
+
+    flops = 2 * (matrix_size ** 3)  # multiplicação de matrizes n×n: 2n³ FLOPs
+    gflops_total = (flops / avg_seconds) / 1e9
+    cores = psutil.cpu_count(logical=False) or psutil.cpu_count(logical=True) or 1
+    return gflops_total / cores
+
+
+@lru_cache(maxsize=1)
+def cpu_gflops_per_core() -> float | None:
+    """GFLOP/s sustentado por núcleo da CPU desta máquina, medido uma vez por processo; ``None`` se falhar."""
+    try:
+        return benchmark_cpu_gflops_per_core()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Benchmark de CPU indisponível: %s", exc)
+        return None
 
 
 def load_config(path: str) -> configparser.ConfigParser:
