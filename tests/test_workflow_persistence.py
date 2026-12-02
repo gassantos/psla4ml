@@ -569,6 +569,7 @@ def test_legacy_result_context_only_uses_columns_the_summary_has(monkeypatch, tm
         "ram_total_gb", "ram_available_gb", "disk_total_gb", "disk_free_gb",
         "environment_type", "provider", "instance_type", "region", "zone", "cloud_identity_source",
         "price_usd_per_hour", "pricing_model", "price_source",
+        "tpu_power_w", "tpu_hbm_gb", "tpu_power_source",
     )}
     assert hardware["cpu_count"] >= 1
     assert context == {
