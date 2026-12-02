@@ -3,6 +3,7 @@ import logging
 import shutil
 from pathlib import Path
 from timeit import default_timer as timer
+from typing import Any, NamedTuple
 
 import torch
 from torch import nn
@@ -66,6 +67,51 @@ def _optimizer_step(optimizer, scaler, device):
 
     scaler.step(optimizer)
     scaler.update()
+
+
+class _StepOutcome(NamedTuple):
+    loss: torch.Tensor
+    acc_result: Any
+    flops: float | None = None
+
+
+def _train_step(
+    model, data, config, gpu_list, acc_result, optimizer, scaler, device,
+    *, amp_dtype, use_amp, warmup_scheduler, max_grad_norm,
+) -> _StepOutcome:
+    """Um passo de treino completo: forward, backward, clipping, otimizador e warmup."""
+    with torch.amp.autocast(device.type, dtype=amp_dtype, enabled=use_amp):  # type: ignore
+        results = model(data, config, gpu_list, acc_result, "train")
+        loss, acc_result = results["loss"], results["acc_result"]
+
+    scaler.scale(loss).backward()
+    # Gradient clipping (desescala antes de clipar quando AMP está ativo)
+    scaler.unscale_(optimizer)
+    nn.utils.clip_grad_norm_(model.parameters(), max_norm=max_grad_norm)
+    _optimizer_step(optimizer, scaler, device)
+    if warmup_scheduler is not None:
+        warmup_scheduler.step()
+    return _StepOutcome(loss, acc_result)
+
+
+def _profiled_train_step(
+    model, data, config, gpu_list, acc_result, optimizer, scaler, device, **step_options,
+) -> _StepOutcome:
+    """Igual a :func:`_train_step`, medindo os FLOPs do passo completo com ``torch.profiler``.
+
+    O backward entra na medição (cerca de 2× o forward); só operações com FLOPs
+    registrados no profiler (matmul, convolução etc.) são contadas.
+    """
+    activities = [ProfilerActivity.CPU]
+    if device.type == "cuda":
+        activities.append(ProfilerActivity.CUDA)
+    with profile(activities=activities, record_shapes=True, with_flops=True) as prof:  # noqa: SIM117
+        with record_function("train_step"):
+            outcome = _train_step(
+                model, data, config, gpu_list, acc_result, optimizer, scaler, device, **step_options,
+            )
+    flops = float(sum(evt.flops for evt in prof.key_averages() if evt.flops > 0))
+    return outcome._replace(flops=flops)
 
 
 def _save_checkpoint(save_params, filename, device=None):
@@ -222,43 +268,21 @@ def train(parameters, config, gpu_list):
 
             optimizer.zero_grad()
 
-            # Profile specific batches
-            if should_profile and step < 3:
-                activities = [ProfilerActivity.CPU]
-                assert device is not None
-                if device.type == "cuda":
-                    activities.append(ProfilerActivity.CUDA)
-                
-                with profile(  # noqa: SIM117
-                    activities=activities,
-                    record_shapes=True,
-                    with_flops=True
-                ) as prof:
-                    with record_function("model_forward"):
-                        with torch.amp.autocast(device.type, dtype=amp_dtype, enabled=use_amp): # type: ignore
-                            results = model(data, config, gpu_list, acc_result, "train")
-                            loss, acc_result = results["loss"], results["acc_result"]
-                
-                # Extract FLOPs from profiler
-                total_flops = sum([evt.flops for evt in prof.key_averages() if evt.flops > 0])
-                profiling_metrics["total_flops"] += total_flops
+            # Os 3 primeiros batches do primeiro epoch são perfilados no passo completo
+            # (forward + backward + otimizador); os demais rodam sem profiler.
+            run_step = _train_step if not (should_profile and step < 3) else _profiled_train_step
+            outcome = run_step(
+                model, data, config, gpu_list, acc_result, optimizer, scaler, device,
+                amp_dtype=amp_dtype, use_amp=use_amp,
+                warmup_scheduler=warmup_scheduler, max_grad_norm=max_grad_norm,
+            )
+            loss, acc_result = outcome.loss, outcome.acc_result
+            if outcome.flops is not None:
+                profiling_metrics["total_flops"] += outcome.flops
                 profiling_metrics["profiled_batches"] += 1
-                
-                logger.info("Profiled batch %d: %.2f GFLOPs", step, total_flops / 1e9)
-            else:
-                with torch.amp.autocast(device.type, dtype=amp_dtype, enabled=use_amp): # type: ignore
-                    results = model(data, config, gpu_list, acc_result, "train")
-                    loss, acc_result = results["loss"], results["acc_result"]
-            
-            total_loss += loss.detach().item()
+                logger.info("Profiled batch %d (full step): %.2f GFLOPs", step, outcome.flops / 1e9)
 
-            scaler.scale(loss).backward()
-            # Gradient clipping (desescala antes de clipar quando AMP está ativo)
-            scaler.unscale_(optimizer)
-            nn.utils.clip_grad_norm_(model.parameters(), max_norm=max_grad_norm)
-            _optimizer_step(optimizer, scaler, device)
-            if warmup_scheduler is not None:
-                warmup_scheduler.step()
+            total_loss += loss.detach().item()
 
             if step % output_time == 0:
                 output_info = output_function(acc_result, config)
