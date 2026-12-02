@@ -194,12 +194,19 @@ class _CpuTimeMeter:
     Os filhos são amostrados enquanto vivem: ``children_user/system`` do ``psutil`` só existe no
     Linux, e as tarefas do workflow BERT-PLI rodam como subprocessos. Filhos que já existiam no
     início são ignorados; o último valor visto de cada filho é o que conta.
+
+    Enumerar processos custa CPU (no Windows, ``children()`` lista todos), e esse custo ocorre dentro
+    do processo medido. O CPU gasto amostrando (``time.thread_time`` das threads que amostram, e não
+    o tempo de relógio, que incluiria a espera pelo GIL) é descontado, para que uma tarefa ociosa
+    não apareça como consumo de CPU.
     """
 
     def __init__(self, process: psutil.Process) -> None:
         self._process = process
         self._base = _cpu_seconds(process)
+        started = time.thread_time()
         self._ignored = {key for key, _ in _live_children(process)}
+        self._overhead = time.thread_time() - started
         self._children: dict[tuple[int, float], float] = {}
 
     def sample(self) -> None:
@@ -207,9 +214,15 @@ class _CpuTimeMeter:
             if key not in self._ignored:
                 self._children[key] = max(self._children.get(key, 0.0), _cpu_seconds(child))
 
+    def add_overhead(self, cpu_seconds: float) -> None:
+        self._overhead += max(cpu_seconds, 0.0)
+
     def total(self) -> float:
+        started = time.thread_time()
         self.sample()
-        return max(_cpu_seconds(self._process) - self._base, 0.0) + sum(self._children.values())
+        self.add_overhead(time.thread_time() - started)
+        own = _cpu_seconds(self._process) - self._base - self._overhead
+        return max(own, 0.0) + sum(self._children.values())
 
 
 def _live_children(process: psutil.Process) -> list[tuple[tuple[int, float], psutil.Process]]:
@@ -228,9 +241,13 @@ def _cpu_seconds(process: psutil.Process) -> float:
 
 
 def _sample_cpu_time(meter: _CpuTimeMeter, stop: threading.Event, interval_sec: float) -> None:
-    while not stop.is_set():
-        meter.sample()
-        stop.wait(interval_sec)
+    started = time.thread_time()
+    try:
+        while not stop.is_set():
+            meter.sample()
+            stop.wait(interval_sec)
+    finally:
+        meter.add_overhead(time.thread_time() - started)
 
 
 def _emissions_row(tracker: Any | None) -> Mapping[str, Any] | None:
