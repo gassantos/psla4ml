@@ -3,17 +3,20 @@ import os
 from timeit import default_timer as timer
 
 from tools.eval_tool import gen_time_str, output_value
+from tools.profiling import BatchFlopsProfiler
 from utils.device import get_device, move_batch_to_device, prepare_data_loader
 
 logger = logging.getLogger(__name__)
 
 
-def test(parameters, config, gpu_list):
+def test(parameters, config, gpu_list, profile_path=None):
+    """Inferência; com ``profile_path``, grava os FLOPs amostrados (ver ``tools.profiling``)."""
     model = parameters["model"]
     dataset = parameters["test_dataset"]
     model.eval()
     device = get_device()
     dataset = prepare_data_loader(dataset, device)
+    flops_profiler = BatchFlopsProfiler(device) if profile_path is not None else None
 
     acc_result = None
     total_loss = 0
@@ -29,7 +32,11 @@ def test(parameters, config, gpu_list):
     for step, data in enumerate(dataset):
         data = move_batch_to_device(data, device)
 
-        results = model(data, config, gpu_list, acc_result, "test")
+        if flops_profiler is None:
+            results = model(data, config, gpu_list, acc_result, "test")
+        else:
+            with flops_profiler.batch(step):
+                results = model(data, config, gpu_list, acc_result, "test")
         result = result + results["output"]
         cnt += 1
 
@@ -43,6 +50,9 @@ def test(parameters, config, gpu_list):
     if step == -1:
         logger.error("There is no data given to the model in this epoch, check your data.")
         raise NotImplementedError
+
+    if flops_profiler is not None:
+        flops_profiler.write(profile_path, total_batches=step + 1)
 
     delta_t = timer() - start_time
     output_info = "testing"

@@ -20,12 +20,16 @@ import argparse
 import json
 import logging
 import os
+
 import torch
 
-from utils.paths import PathManager  # configura HF_HOME antes de qualquer import transformers
-from utils.config import create_config, ConfigParser
 from tools.init_tool import init_all
+from tools.profiling import profiling_path_for
 from tools.test_tool import test
+from utils.config import ConfigParser, create_config
+from utils.paths import (
+    PathManager,  # configura HF_HOME antes de qualquer import transformers
+)
 
 # Configura logging
 logging.basicConfig(
@@ -66,16 +70,17 @@ def main():
     parameters = init_all(config, gpu_list, args.checkpoint, "test")
 
     PathManager.ensure_dir(Path(args.result).parent)
+    profile_path = profiling_path_for(args.result)
 
     if config.getboolean("output", "save_as_dict"):
         with open(args.result, "w", encoding="utf-8") as out_file:
-            for output in test(parameters, config, gpu_list):
+            for output in test(parameters, config, gpu_list, profile_path=profile_path):
                 out_file.write(
                     json.dumps({"id_": output[0], "res": output[1]}, ensure_ascii=False) + "\n"
                 )
     else:
         json.dump(
-            test(parameters, config, gpu_list),
+            test(parameters, config, gpu_list, profile_path=profile_path),
             open(args.result, "w", encoding="utf-8"),
             ensure_ascii=False,
             sort_keys=True,
