@@ -621,3 +621,47 @@ def test_summary_csv_keeps_appending_to_the_same_file_when_the_header_matches(mo
 
     assert first == second
     assert len(list(tmp_path.glob("experiment_summary_*.csv"))) == 1
+
+
+def _summary_row_for(monkeypatch, tmp_path, resources, device_type="CPU"):
+    monkeypatch.setattr(persistence, "METRICS_DIR", tmp_path)
+    workflow = _make_workflow_with_attempts(
+        [TaskExecutionAttempt("a1", 1, TaskStatus.SUCCEEDED, metrics={"resources": resources})]
+    )
+    csv_path = persistence.append_workflow_csv_rows(workflow, device_type=device_type)
+    with open(csv_path, newline="", encoding="utf-8") as file:
+        (row,) = csv.DictReader(file)
+    return row
+
+
+def test_summary_derives_power_and_grid_intensity_from_measured_values(monkeypatch, tmp_path):
+    row = _summary_row_for(monkeypatch, tmp_path, {
+        "task_time_sec": 60.0, "energy_kwh": 0.0012, "emissions_kg_co2": 0.0003,
+    })
+
+    assert float(row["avg_power_w"]) == pytest.approx(72.0)  # 0,0012 kWh em 60 s
+    assert float(row["grid_intensity_gco2_per_kwh"]) == pytest.approx(250.0)  # 0,0003 kg / 0,0012 kWh
+    assert row["energy_source"] == "measured"
+    assert row["accelerator_type"] == "CPU"
+    assert int(row["period_seconds"]) == 60
+    assert row["schema_version"] == persistence.SUMMARY_SCHEMA_VERSION
+
+
+def test_summary_derived_fields_stay_empty_without_energy_or_time(monkeypatch, tmp_path):
+    row = _summary_row_for(monkeypatch, tmp_path, {"task_time_sec": 0.0, "energy_kwh": None})
+
+    assert row["avg_power_w"] == ""
+    assert row["grid_intensity_gco2_per_kwh"] == ""
+    assert row["energy_source"] == ""
+    # Constantes do esquema continuam presentes mesmo sem medição.
+    assert int(row["period_seconds"]) == 60
+
+
+def test_summary_derived_fields_accept_numeric_strings_and_zero_energy(monkeypatch, tmp_path):
+    row = _summary_row_for(monkeypatch, tmp_path, {
+        "task_time_sec": "30.00", "energy_kwh": 0.0, "emissions_kg_co2": 0.0,
+    })
+
+    assert row["avg_power_w"] == ""  # energia 0 não gera potência
+    assert row["grid_intensity_gco2_per_kwh"] == ""
+    assert row["energy_source"] == "measured"  # 0 kWh foi medido, não ausente
