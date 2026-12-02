@@ -378,3 +378,66 @@ def test_tracking_mode_machine_can_be_selected(monkeypatch, tmp_path):
 def test_tracking_mode_rejects_unknown_value():
     with pytest.raises(ValueError, match="tracking_mode"):
         TaskTelemetryCollector(enable_emissions=False, tracking_mode="gpu")
+
+
+class _FullRowTracker(_Tracker):
+    def __init__(self):
+        super().__init__()
+        self.final_emissions_data = type(
+            "Data", (), {
+                "energy_consumed": 0.25,
+                "values": {
+                    "run_id": "tracker-run", "experiment_id": "tracker-experiment",
+                    "cpu_power": 15.4, "gpu_power": 814.5, "ram_power": 10.0,
+                    "cpu_energy": 7e-5, "gpu_energy": 3.9e-5, "ram_energy": 4.4e-5,
+                    "cpu_model": "i7", "ram_total_size": 31.7, "ram_used_gb": 26.5,
+                    "cpu_utilization_percent": 0.0, "gpu_utilization_percent": 1.5,
+                    "ram_utilization_percent": 83.8, "country_iso_code": "BRA",
+                    "cloud_provider": "", "cloud_region": "", "on_cloud": "N",
+                    "pue": 1.0, "wue": 0.0, "tracking_mode": "process", "codecarbon_version": "3.3.2",
+                },
+            },
+        )()
+
+
+def test_codecarbon_fields_reach_the_experiment_summary_with_unit_names(tmp_path, isolated_metrics_dir):
+    import csv
+
+    from experiment.persistence import CODECARBON_COLUMNS, append_workflow_csv_rows
+
+    collector = TaskTelemetryCollector(
+        enable_emissions=True, emissions_output_dir=tmp_path,
+        tracker_factory=lambda: _FullRowTracker(), prewarm_cuda_probe=False,
+    )
+    definition = ExperimentDefinition("workflow-x", (TaskDefinition("train", "Treinar"),))
+    run = SequentialWorkflowExecutor({"train": dict}, telemetry=collector).execute(definition)
+
+    resources = run.tasks[0].attempts[0].metrics["resources"]
+    assert resources["gpu_power_w"] == 814.5
+    assert resources["ram_total_gb"] == 31.7
+
+    csv_path = append_workflow_csv_rows(run, device_type="CPU")
+    with open(csv_path, newline="", encoding="utf-8") as file:
+        (row,) = csv.DictReader(file)
+    assert set(CODECARBON_COLUMNS) <= set(row)
+    assert float(row["cpu_power_w"]) == 15.4
+    assert float(row["gpu_energy_kwh"]) == pytest.approx(3.9e-5)
+    assert row["country_iso_code"] == "BRA"
+    assert row["tracking_mode"] == "process"
+
+
+def test_summary_codecarbon_columns_are_empty_when_the_tracker_gives_no_row(tmp_path, isolated_metrics_dir):
+    import csv
+
+    from experiment.persistence import CODECARBON_COLUMNS, append_workflow_csv_rows
+
+    collector = TaskTelemetryCollector(
+        enable_emissions=True, tracker_factory=lambda: _Tracker(), prewarm_cuda_probe=False,
+    )
+    definition = ExperimentDefinition("workflow-x", (TaskDefinition("train", "Treinar"),))
+    run = SequentialWorkflowExecutor({"train": dict}, telemetry=collector).execute(definition)
+
+    csv_path = append_workflow_csv_rows(run, device_type="CPU")
+    with open(csv_path, newline="", encoding="utf-8") as file:
+        (row,) = csv.DictReader(file)
+    assert all(row[column] == "" for column in CODECARBON_COLUMNS)
