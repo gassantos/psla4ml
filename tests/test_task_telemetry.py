@@ -414,7 +414,8 @@ def test_codecarbon_fields_reach_the_experiment_summary_with_unit_names(tmp_path
 
     resources = run.tasks[0].attempts[0].metrics["resources"]
     assert resources["gpu_power_w"] == 814.5
-    assert resources["ram_total_gb"] == 31.7
+    assert resources["ram_used_gb"] == 26.5
+    assert "ram_total_gb" not in resources  # capacidade vem do hardware, não do CodeCarbon
 
     csv_path = append_workflow_csv_rows(run, device_type="CPU")
     with open(csv_path, newline="", encoding="utf-8") as file:

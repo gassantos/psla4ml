@@ -564,9 +564,11 @@ def test_legacy_result_context_only_uses_columns_the_summary_has(monkeypatch, tm
             device_type="CPU", context=context,
         )
 
-    hardware = context.pop("cpu_count"), context.pop("gpu_count"), context.pop("gpu_model")
-    context.pop("disk_total_gb"), context.pop("disk_free_gb") # pyright: ignore[reportUnusedExpression]
-    assert hardware[0] >= 1
+    hardware = {key: context.pop(key) for key in (
+        "cpu_count", "gpu_count", "gpu_model", "vram_total_gb", "tpu_count", "tpu_model",
+        "ram_total_gb", "ram_available_gb", "disk_total_gb", "disk_free_gb",
+    )}
+    assert hardware["cpu_count"] >= 1
     assert context == {
         "parallel_workers": 1,
         "grid_params": {"optimizer": "adam", "num_epochs": 3, "seed": 7},
@@ -665,3 +667,39 @@ def test_summary_derived_fields_accept_numeric_strings_and_zero_energy(monkeypat
     assert row["avg_power_w"] == ""  # energia 0 não gera potência
     assert row["grid_intensity_gco2_per_kwh"] == ""
     assert row["energy_source"] == "measured"  # 0 kWh foi medido, não ausente
+
+
+def test_summary_records_memory_tpu_and_precision_columns(monkeypatch, tmp_path):
+    monkeypatch.setattr(persistence, "METRICS_DIR", tmp_path)
+    workflow = _make_workflow_with_attempts([TaskExecutionAttempt("a1", 1, TaskStatus.SUCCEEDED)])
+
+    csv_path = persistence.append_workflow_csv_rows(
+        workflow,
+        device_type="CPU",
+        context={
+            "ram_total_gb": 64.0, "ram_available_gb": 40.25, "vram_total_gb": 16.0,
+            "tpu_count": 8, "tpu_model": "v5e-8",
+            "grid_params": {"precision": "fp16"},
+        },
+    )
+
+    with open(csv_path, newline="", encoding="utf-8") as file:
+        (row,) = csv.DictReader(file)
+    assert float(row["ram_total_gb"]) == 64.0
+    assert float(row["ram_available_gb"]) == 40.25
+    assert float(row["vram_total_gb"]) == 16.0
+    assert int(row["tpu_count"]) == 8 and row["tpu_model"] == "v5e-8"
+    assert row["grid_precision"] == "fp16"
+    assert row["memory_scope"] == "host"
+
+
+def test_summary_header_has_no_duplicate_columns_across_resource_sources(monkeypatch, tmp_path):
+    monkeypatch.setattr(persistence, "METRICS_DIR", tmp_path)
+    workflow = _make_workflow_with_attempts([TaskExecutionAttempt("a1", 1, TaskStatus.SUCCEEDED)])
+
+    csv_path = persistence.append_workflow_csv_rows(workflow, device_type="CPU")
+
+    with open(csv_path, newline="", encoding="utf-8") as file:
+        header = next(csv.reader(file))
+    assert len(header) == len(set(header))
+    assert {"ram_total_gb", "ram_used_gb"} <= set(header)
