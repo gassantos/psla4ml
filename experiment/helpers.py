@@ -12,6 +12,7 @@ import configparser
 import logging
 import os
 import platform
+import re
 import shutil
 from datetime import datetime
 from functools import lru_cache
@@ -129,31 +130,67 @@ def detect_execution_environment() -> str:
 
 
 @lru_cache(maxsize=1)
-def _static_hardware() -> tuple[int, int, str | None]:
-    """CPU lógicas, nº de GPUs e modelo(s); fixos no processo e custosos de consultar no CUDA."""
-    gpu_count, gpu_model = 0, None
+def _static_hardware() -> tuple[int, int, str | None, float | None]:
+    """CPU lógicas, nº de GPUs, modelo(s) e VRAM total (GB); fixos no processo e custosos de consultar no CUDA."""
+    gpu_count, gpu_model, vram_total_gb = 0, None, None
     try:
         import torch
 
         if torch.cuda.is_available():
             gpu_count = torch.cuda.device_count()
             gpu_model = ", ".join(dict.fromkeys(torch.cuda.get_device_name(i) for i in range(gpu_count)))
+            try:
+                total = sum(torch.cuda.get_device_properties(i).total_memory for i in range(gpu_count))
+                vram_total_gb = round(total / 1024 ** 3, 2)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("VRAM total indisponível: %s", exc)
     except Exception as exc:  # noqa: BLE001
         logger.debug("Detecção de GPU indisponível: %s", exc)
-    return psutil.cpu_count(logical=True) or 1, gpu_count, gpu_model
+    return psutil.cpu_count(logical=True) or 1, gpu_count, gpu_model, vram_total_gb
+
+
+_TPU_TYPE_PATTERN = re.compile(r"^(v\d+)(litepod|[a-z]*)-(\d+)$")
+
+
+@lru_cache(maxsize=1)
+def _tpu_hardware() -> tuple[int | None, str | None]:
+    """``(tpu_count, tpu_model)`` do runtime, lidos só do ambiente (``TPU_ACCELERATOR_TYPE``).
+
+    Não inicializa o runtime XLA: fazê-lo no processo pai atrapalharia os workers.
+    ``TPU_ACCELERATOR_TYPE`` (ex.: ``v5litepod-8``, ``v2-8``) vira ``tpu_model`` normalizado
+    (``v5e-8``, ``v2-8``); ``tpu_count`` é o sufixo, que é o nº de núcleos. Sem TPU: ``(0, None)``.
+    Com TPU sinalizada (``PJRT_DEVICE=TPU``) mas sem o tipo: ``(None, None)``, nunca um valor inventado.
+    """
+    raw = (os.getenv("TPU_ACCELERATOR_TYPE") or "").strip().lower()
+    match = _TPU_TYPE_PATTERN.match(raw)
+    if match:
+        generation, variant, cores = match.groups()
+        model = f"{generation}{'e' if variant == 'litepod' else variant}-{cores}"
+        return int(cores), model
+    if raw or os.getenv("PJRT_DEVICE", "").upper() == "TPU" or os.getenv("COLAB_TPU_ADDR"):
+        return None, None
+    return 0, None
 
 
 def hardware_info() -> dict[str, Any]:
-    """CPU, GPU e disco da máquina, nas colunas do ``experiment_summary`` (sem rede nem benchmark).
+    """CPU, GPU, TPU, memória e disco da máquina, nas colunas do ``experiment_summary`` (sem rede nem benchmark).
 
-    O disco é o do diretório de saída das métricas e é relido a cada chamada.
+    Memória e disco são relidos a cada chamada; ``ram_available_gb`` é a RAM do host
+    disponível agora (``memory_scope=host``).
     """
-    cpu_count, gpu_count, gpu_model = _static_hardware()
+    cpu_count, gpu_count, gpu_model, vram_total_gb = _static_hardware()
+    tpu_count, tpu_model = _tpu_hardware()
     disk = shutil.disk_usage(METRICS_DIR)
+    memory = psutil.virtual_memory()
     return {
         "cpu_count": cpu_count,
         "gpu_count": gpu_count,
         "gpu_model": gpu_model,
+        "vram_total_gb": vram_total_gb,
+        "tpu_count": tpu_count,
+        "tpu_model": tpu_model,
+        "ram_total_gb": round(memory.total / 1024 ** 3, 2),
+        "ram_available_gb": round(memory.available / 1024 ** 3, 2),
         "disk_total_gb": round(disk.total / 1024 ** 3, 2),
         "disk_free_gb": round(disk.free / 1024 ** 3, 2),
     }

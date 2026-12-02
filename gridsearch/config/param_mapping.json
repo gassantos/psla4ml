@@ -12,6 +12,7 @@
     "seed":           { "section": "experiment",  "key": "seed" },
     "environment":    { "section": "environment", "key": "runtime_profile" },
     "num_epochs":     { "section": "train",       "key": "epoch" },
-    "max_seq_length": { "section": "data",        "key": "max_seq_length" }
+    "max_seq_length": { "section": "data",        "key": "max_seq_length" },
+    "precision":      { "section": "environment", "key": "precision" }
   }
 }

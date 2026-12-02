@@ -34,7 +34,8 @@ _EMISSIONS_LOCK_TIMEOUT_SEC = 30.0
 CONTEXT_COLUMNS = (
     "parallel_workers", "selected_environment",
     "configured_environment", "resource_machine_name",
-    "cpu_count", "gpu_count", "gpu_model", "disk_total_gb", "disk_free_gb",
+    "cpu_count", "gpu_count", "gpu_model", "vram_total_gb", "tpu_count", "tpu_model",
+    "ram_total_gb", "ram_available_gb", "disk_total_gb", "disk_free_gb",
 )
 # Coluna do CodeCarbon (emissions_*.csv) -> coluna do experiment_summary (BL D2/D5/D10).
 # Unidades explícitas no nome; a linha completa segue no emissions_*.csv, ligada por attempt_id.
@@ -46,7 +47,6 @@ CODECARBON_COLUMN_MAP = {
     "gpu_energy": "gpu_energy_kwh",
     "ram_energy": "ram_energy_kwh",
     "cpu_model": "cpu_model",
-    "ram_total_size": "ram_total_gb",
     "ram_used_gb": "ram_used_gb",
     "cpu_utilization_percent": "cpu_utilization_percent",
     "gpu_utilization_percent": "gpu_utilization_percent",
@@ -73,11 +73,13 @@ def codecarbon_summary_fields(row: Mapping[str, Any] | None) -> dict[str, Any]:
 # Período t do modelo MILP (decisão D4: 60 s) e versão do esquema do summary.
 PERIOD_SECONDS = 60
 SUMMARY_SCHEMA_VERSION = "2.0"
+# Memória que conta para M_C (decisão D5): RAM do host; VRAM e HBM seguem em colunas próprias.
+MEMORY_SCOPE = "host"
 
 # Colunas derivadas de dados já medidos (D2, D4, D10).
 DERIVED_COLUMNS = (
     "accelerator_type", "energy_source", "avg_power_w",
-    "grid_intensity_gco2_per_kwh", "period_seconds", "schema_version",
+    "grid_intensity_gco2_per_kwh", "period_seconds", "schema_version", "memory_scope",
 )
 
 
@@ -109,12 +111,13 @@ def derived_summary_fields(resources: Mapping[str, Any], accelerator_type: str) 
         "grid_intensity_gco2_per_kwh": emissions_kg * 1000 / energy_kwh if emissions_kg and energy_kwh else None,
         "period_seconds": PERIOD_SECONDS,
         "schema_version": SUMMARY_SCHEMA_VERSION,
+        "memory_scope": MEMORY_SCOPE,
     }
 
 
 GRID_PARAM_NAMES = (
     "learning_rate", "batch_size", "optimizer", "dropout",
-    "seed", "environment", "num_epochs", "max_seq_length",
+    "seed", "environment", "num_epochs", "max_seq_length", "precision",
 )
 GRID_PARAM_COLUMNS = tuple(f"grid_{name}" for name in GRID_PARAM_NAMES)
 
