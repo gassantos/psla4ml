@@ -191,6 +191,7 @@ def build_result_dict(
     tpu_check: Any = None,
     xla_world_size: int = 1,
     failure_stage: str | None = None,
+    gflops_source: str | None = None,
 ) -> dict[str, Any]:
     """Constrói o dicionário padronizado de resultado de um experimento."""
     result: dict[str, Any] = {
@@ -229,6 +230,7 @@ def build_result_dict(
             "avg_ram_mb": avg_ram,
             "peak_ram_mb": peak_ram,
             "total_gflops": total_gflops,
+            "gflops_source": gflops_source,
         },
         "evaluation": eval_metrics if eval_metrics else None,
         "logs": {
@@ -308,8 +310,9 @@ def append_workflow_csv_rows(
         "dataset_size_mb", "dataset_tokens_per_document", "dataset_document_count",
         "dataset_chunk_count", "dataset_train_samples", "dataset_valid_samples",
         "dataset_test_samples",
-        "total_gflops",
-        *CODECARBON_COLUMNS, 
+        "total_gflops", 
+        "gflops_source",
+        *CODECARBON_COLUMNS,
         *DERIVED_COLUMNS,
         # "resources_json", "evaluation_json", "artifacts_json",
         "error_type", "root_error_type", "failure_stage", "error",
@@ -365,6 +368,7 @@ def append_workflow_csv_rows(
                     "dataset_valid_samples": dataset_summary.get("dataset_valid_samples"),
                     "dataset_test_samples": dataset_summary.get("dataset_test_samples"),
                     "total_gflops": resources.get("total_gflops"),
+                    "gflops_source": resources.get("gflops_source"),
                     **{column: resources.get(column) for column in CODECARBON_COLUMNS},
                     **derived_summary_fields(resources, accelerator_type),
                     # "resources_json": json.dumps(resources, ensure_ascii=False, sort_keys=True),

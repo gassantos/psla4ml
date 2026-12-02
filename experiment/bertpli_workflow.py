@@ -270,17 +270,30 @@ def _json(value: dict[str, Any]) -> str:
     return json.dumps(value, indent=2)
 
 
-def _profiling_metrics(config_path: str) -> dict[str, float]:
+def _profiling_metrics(config_path: str) -> dict[str, float | str]:
+    """Métricas de FLOPs do ``profiling_metrics.json`` do treino, com a origem do ``total_gflops``.
+
+    O trabalho do treino é ``actual_total_gflops`` (GFLOPs/batch × passos reais). Em arquivos
+    antigos, sem esse campo, recalcula por ``avg_gflops_per_batch × actual_training_steps``; sem
+    passos, ``total_gflops`` é só a soma dos batches perfilados (limite inferior, ``profiled_sampled``).
+    """
     config = load_config(config_path)
     profile_path = Path(config.get("output", "model_path")) / config.get("output", "model_name") / "profiling_metrics.json"
     if not profile_path.exists():
         return {}
     try:
         data = json.loads(profile_path.read_text(encoding="utf-8"))
-        return {
-            name: float(data[name])
-            for name in ("total_gflops", "avg_gflops_per_batch")
-            if name in data
+        metrics: dict[str, float | str] = {
+            name: float(data[name]) for name in ("total_gflops", "avg_gflops_per_batch") if name in data
         }
+        steps = float(data.get("actual_training_steps") or 0)
+        if "actual_total_gflops" in data:
+            metrics["total_gflops"], metrics["gflops_source"] = float(data["actual_total_gflops"]), "profiled_extrapolated"
+        elif "avg_gflops_per_batch" in data and steps > 0:
+            metrics["total_gflops"] = float(data["avg_gflops_per_batch"]) * steps
+            metrics["gflops_source"] = "profiled_extrapolated"
+        elif "total_gflops" in data:
+            metrics["gflops_source"] = "profiled_sampled"
+        return metrics
     except (OSError, ValueError, TypeError):
         return {}

@@ -338,6 +338,7 @@ def execute_experiment(
     profiling_path = Path(cfg.get("output", "model_path")) / cfg.get("output", "model_name") / "profiling_metrics.json"
     total_gflops = 0
     avg_gflops_per_batch = 0
+    gflops_source = "estimated"
 
     if profiling_path.exists():
         try:
@@ -347,8 +348,10 @@ def execute_experiment(
                 _actual_steps = profiling_data.get("actual_training_steps", 0)
                 if _actual_steps > 0:
                     total_gflops = avg_gflops_per_batch * _actual_steps
+                    gflops_source = "profiled_extrapolated"
                 else:
                     total_gflops = profiling_data.get("total_gflops", 0)
+                    gflops_source = "profiled_sampled"
                 logger.info(
                     "Loaded profiling metrics: %.2f GFLOPs/batch × %d steps = %.1f GFLOPs total",
                     avg_gflops_per_batch,
@@ -358,6 +361,7 @@ def execute_experiment(
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Could not load profiling metrics: {e}")
             total_gflops = estimate_bert_flops(seq_len=256) # type: ignore
+            gflops_source = "estimated"
     else:
         logger.warning("Profiling metrics not found, using estimation")
         total_gflops = estimate_bert_flops(seq_len=256) # type: ignore
@@ -418,11 +422,13 @@ def execute_experiment(
         stderr=stderr,
         tpu_check=tpu_check,
         failure_stage=_failure_stage,
+        gflops_source=gflops_source,
     )
     if not collect_resource_telemetry:
         result["resources"] = {
             "total_gflops": total_gflops,
             "avg_gflops_per_batch": avg_gflops_per_batch,
+            "gflops_source": gflops_source,
         }
         return result
 
