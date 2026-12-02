@@ -567,6 +567,7 @@ def test_legacy_result_context_only_uses_columns_the_summary_has(monkeypatch, tm
     hardware = {key: context.pop(key) for key in (
         "cpu_count", "gpu_count", "gpu_model", "vram_total_gb", "tpu_count", "tpu_model",
         "ram_total_gb", "ram_available_gb", "disk_total_gb", "disk_free_gb",
+        "environment_type", "provider", "instance_type", "region", "zone", "cloud_identity_source",
     )}
     assert hardware["cpu_count"] >= 1
     assert context == {
@@ -723,3 +724,24 @@ def test_summary_records_cpu_time_and_benchmark_used_for_equivalent_gflops(monke
     assert float(row["cpu_time_sec"]) == 4.0
     assert float(row["cpu_gflops_per_core"]) == 10.0
     assert row["gflops_source"] == "cpu_time_equivalent"
+
+
+def test_summary_records_the_cloud_identity_columns(monkeypatch, tmp_path):
+    monkeypatch.setattr(persistence, "METRICS_DIR", tmp_path)
+    workflow = _make_workflow_with_attempts([TaskExecutionAttempt("a1", 1, TaskStatus.SUCCEEDED)])
+
+    csv_path = persistence.append_workflow_csv_rows(
+        workflow,
+        device_type="CPU",
+        context={
+            "environment_type": "COLAB", "provider": "gcp", "instance_type": "g2-standard-12",
+            "region": "us-west4", "zone": "us-west4-a", "cloud_identity_source": "metadata",
+        },
+    )
+
+    with open(csv_path, newline="", encoding="utf-8") as file:
+        (row,) = csv.DictReader(file)
+    assert row["environment_type"] == "COLAB" and row["provider"] == "gcp"
+    assert row["instance_type"] == "g2-standard-12"
+    assert row["region"] == "us-west4" and row["zone"] == "us-west4-a"
+    assert row["cloud_identity_source"] == "metadata"
