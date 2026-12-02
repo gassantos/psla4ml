@@ -9,6 +9,8 @@ from torch import nn
 
 # Nenhum teste sonda o servidor de metadados do GCE; os de ``cloud_identity`` o simulam.
 os.environ.setdefault("PSLA4ML_SKIP_CLOUD_PROBE", "1")
+# Nem a Billing API: o preço dos testes vem só da tabela de referência ou é injetado.
+os.environ.setdefault("PSLA4ML_PRICING_OFFLINE", "1")
 
 
 @pytest.fixture(autouse=True)
