@@ -16,7 +16,9 @@ def test(parameters, config, gpu_list, profile_path=None):
     model.eval()
     device = get_device()
     dataset = prepare_data_loader(dataset, device)
-    flops_profiler = BatchFlopsProfiler(device) if profile_path is not None else None
+    flops_profiler = BatchFlopsProfiler(
+        device, model=model, shadow_forward=lambda shadow, batch: shadow(batch, config, gpu_list, None, "test"),
+    ) if profile_path is not None else None
 
     acc_result = None
     total_loss = 0
@@ -35,7 +37,7 @@ def test(parameters, config, gpu_list, profile_path=None):
         if flops_profiler is None:
             results = model(data, config, gpu_list, acc_result, "test")
         else:
-            with flops_profiler.batch(step):
+            with flops_profiler.batch(step, data):
                 results = model(data, config, gpu_list, acc_result, "test")
         result = result + results["output"]
         cnt += 1
