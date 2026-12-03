@@ -11,6 +11,7 @@ import csv
 import hashlib
 import json
 import logging
+import os
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -75,8 +76,9 @@ def codecarbon_summary_fields(row: Mapping[str, Any] | None) -> dict[str, Any]:
     return {column: row.get(source) for source, column in CODECARBON_COLUMN_MAP.items()}
 
 
-# Período t do modelo MILP (decisão D4: 60 s) e versão do esquema do summary.
+# Período t do modelo MILP (decisão D4: 60 s; ``PSLA4ML_PERIOD_SECONDS`` o substitui) e versão do esquema.
 PERIOD_SECONDS = 60
+PERIOD_SECONDS_ENV = "PSLA4ML_PERIOD_SECONDS"
 SUMMARY_SCHEMA_VERSION = "2.0"
 # Memória que conta para M_C (decisão D5): RAM do host; VRAM e HBM seguem em colunas próprias.
 MEMORY_SCOPE = "host"
@@ -95,6 +97,41 @@ def _positive_float(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if number > 0 else None
+
+
+def period_seconds() -> float:
+    """Período ``t`` em segundos: ``PSLA4ML_PERIOD_SECONDS`` se válido (> 0), senão 60 s (D4)."""
+    declared = _positive_float(os.getenv(PERIOD_SECONDS_ENV))
+    if declared is None and os.getenv(PERIOD_SECONDS_ENV):
+        logger.warning("%s inválido (%r); usando %s s.", PERIOD_SECONDS_ENV, os.getenv(PERIOD_SECONDS_ENV), PERIOD_SECONDS)
+    return declared if declared is not None else PERIOD_SECONDS
+
+
+# Custo e energia por período (D4): c_i e e_i do modelo MILP, e o custo efetivo da tentativa.
+PERIOD_COLUMNS = ("cost_per_period_usd", "cost_effective_usd", "energy_per_period_kwh")
+
+
+def period_summary_fields(
+    resources: Mapping[str, Any], avg_power_w: Any, price_usd_per_hour: Any, tpu_power_w: Any,
+    processor: str, period: float,
+) -> dict[str, Any]:
+    """``c_i``, custo efetivo e ``e_i`` de uma tentativa.
+
+    - ``cost_per_period_usd`` = ``price_usd_per_hour × período / 3600``: o custo de contratar o recurso
+      por um período, independente de quanto a tarefa durou;
+    - ``cost_effective_usd`` = ``price_usd_per_hour × tempo da tarefa / 3600``: o que a tarefa custou
+      àquele preço (o ``cost_usd`` continua sendo o da telemetria);
+    - ``energy_per_period_kwh`` = potência × período / 3,6e6, com a potência média medida
+      (``avg_power_w``) mais ``tpu_power_w`` (TDP) quando a tarefa rodou em TPU; sem potência, vazio.
+    """
+    price = _positive_float(price_usd_per_hour)
+    time_sec = _positive_float(resources.get("task_time_sec"))
+    power_w = (_positive_float(avg_power_w) or 0.0) + (_positive_float(tpu_power_w) or 0.0 if processor == "TPU" else 0.0)
+    return {
+        "cost_per_period_usd": price * period / 3600 if price else None,
+        "cost_effective_usd": price * time_sec / 3600 if price and time_sec else None,
+        "energy_per_period_kwh": power_w * period / 3.6e6 if power_w else None,
+    }
 
 
 def derived_summary_fields(
@@ -126,7 +163,7 @@ def derived_summary_fields(
         "avg_power_w": energy_kwh * 3.6e6 / time_sec if energy_kwh and time_sec else None,
         "tpu_energy_kwh_est": tpu_energy_kwh,
         "grid_intensity_gco2_per_kwh": emissions_kg * 1000 / energy_kwh if emissions_kg and energy_kwh else None,
-        "period_seconds": PERIOD_SECONDS,
+        "period_seconds": period_seconds(),
         "schema_version": SUMMARY_SCHEMA_VERSION,
         "memory_scope": MEMORY_SCOPE,
     }
@@ -385,7 +422,7 @@ def append_workflow_csv_rows(
         "total_gflops", 
         "gflops_source", "cpu_time_sec", "cpu_gflops_per_core",
         *CODECARBON_COLUMNS,
-        *DERIVED_COLUMNS, *THROUGHPUT_COLUMNS,
+        *DERIVED_COLUMNS, *THROUGHPUT_COLUMNS, *PERIOD_COLUMNS,
         # "resources_json", "evaluation_json", "artifacts_json",
         "error_type", "root_error_type", "failure_stage", "error",
         "is_infra_error", "attempt_count", "is_final_attempt",
@@ -410,6 +447,7 @@ def append_workflow_csv_rows(
                 metrics = attempt.metrics if isinstance(attempt.metrics, dict) else {}
                 resources = metrics.get("resources", {})
                 resources = resources if isinstance(resources, dict) else {}
+                derived = derived_summary_fields(resources, accelerator_type, context_values.get("tpu_power_w"))
                 writer.writerow({
                     "experiment_run_id": workflow.experiment_run_id,
                     "definition_name": workflow.definition_name,
@@ -446,9 +484,13 @@ def append_workflow_csv_rows(
                     "cpu_time_sec": resources.get("cpu_time_sec"),
                     "cpu_gflops_per_core": resources.get("cpu_gflops_per_core"),
                     **{column: resources.get(column) for column in CODECARBON_COLUMNS},
-                    **derived_summary_fields(resources, accelerator_type, context_values.get("tpu_power_w")),
+                    **derived,
                     **throughput_summary_fields(
                         resources, processor, processor_units, grid_params.get("precision"),
+                    ),
+                    **period_summary_fields(
+                        resources, derived["avg_power_w"], context_values.get("price_usd_per_hour"),
+                        context_values.get("tpu_power_w"), processor, derived["period_seconds"],
                     ),
                     # "resources_json": json.dumps(resources, ensure_ascii=False, sort_keys=True),
                     # "evaluation_json": json.dumps(metrics.get("evaluation", {}), ensure_ascii=False, sort_keys=True),
