@@ -120,8 +120,12 @@ def test_execution_context_carries_the_tpu_columns(monkeypatch):
 
     monkeypatch.setenv("TPU_ACCELERATOR_TYPE", "v5litepod-8")
     helpers.cloud_identity.cache_clear()
-    context = helpers.execution_context()
-    helpers.cloud_identity.cache_clear()
+    helpers._tpu_hardware.cache_clear()  # o hardware de TPU é lido do ambiente uma vez por processo
+    try:
+        context = helpers.execution_context()
+    finally:
+        helpers.cloud_identity.cache_clear()
+        helpers._tpu_hardware.cache_clear()
 
     assert context["tpu_model"] == "v5e-8"
     assert context["tpu_power_w"] > 0 and context["tpu_hbm_gb"] > 0 and context["tpu_power_source"]
