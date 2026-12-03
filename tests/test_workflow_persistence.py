@@ -372,7 +372,7 @@ def test_daily_summary_csv_has_expected_filename_and_field_formats(monkeypatch, 
         context={"selected_environment": "my-laptop"},
     )
 
-    assert re.match(r"^experiment_summary_CPU-\d{8}\.csv$", csv_path.name)
+    assert re.match(r"^experiment_summary_\d{8}_CPU\.csv$", csv_path.name)
 
     with open(csv_path, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)

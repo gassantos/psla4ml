@@ -235,16 +235,18 @@ def test_catalog_from_a_summary_written_by_the_pipeline(monkeypatch, tmp_path):
     assert float(row["power_avg_w"]) == pytest.approx(72.0)
 
 
-def test_runner_writes_todays_catalogs_and_never_raises(monkeypatch, tmp_path):
+def test_runner_writes_todays_catalogs_and_manifests_and_never_raises(monkeypatch, tmp_path):
     today = datetime.now().astimezone().strftime("%Y%m%d")
-    _write_summary(tmp_path / f"experiment_summary_TPU-{today}.csv", _rows(COLAB_TPU))
-    _write_summary(tmp_path / "experiment_summary_TPU-20200101.csv", _rows(COLAB_TPU))  # outro dia: não toca
+    _write_summary(tmp_path / f"experiment_summary_{today}_TPU.csv", _rows(COLAB_TPU))
+    _write_summary(tmp_path / "experiment_summary_20200101_TPU.csv", _rows(COLAB_TPU))  # outro dia: não toca
     monkeypatch.setattr(helpers, "METRICS_DIR", tmp_path)
 
-    runners._write_resource_catalogs()
+    runners._write_snapshot_artifacts()
 
-    assert (tmp_path / f"resource_catalog_TPU-{today}.csv").exists()
-    assert not (tmp_path / "resource_catalog_TPU-20200101.csv").exists()
+    assert (tmp_path / f"resource_catalog_{today}_TPU.csv").exists()
+    assert (tmp_path / f"manifest_{today}_TPU.json").exists()
+    assert not (tmp_path / "resource_catalog_20200101_TPU.csv").exists()
+    assert not (tmp_path / "manifest_20200101_TPU.json").exists()
 
     monkeypatch.setattr(catalog, "write_resource_catalog", lambda *_: 1 / 0)
-    runners._write_resource_catalogs()  # a falha vira aviso
+    runners._write_snapshot_artifacts()  # a falha vira aviso
