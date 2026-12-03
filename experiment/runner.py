@@ -347,7 +347,8 @@ def execute_experiment(
                 avg_gflops_per_batch = profiling_data.get("avg_gflops_per_batch", 0)
                 _actual_steps = profiling_data.get("actual_training_steps", 0)
                 if _actual_steps > 0:
-                    total_gflops = avg_gflops_per_batch * _actual_steps
+                    # world_size > 1: perfil de TPU medido num só processo; as réplicas somam o trabalho.
+                    total_gflops = avg_gflops_per_batch * _actual_steps * profiling_data.get("world_size", 1)
                     # Perfis novos declaram o passo completo; os antigos medem só o forward.
                     gflops_source = profiling_data.get("gflops_source", "profiled_extrapolated")
                 else:

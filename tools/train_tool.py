@@ -13,7 +13,11 @@ from torch.utils.tensorboard import SummaryWriter
 from transformers import get_linear_schedule_with_warmup
 
 from tools.eval_tool import gen_time_str, output_value, valid
-from tools.profiling import GFLOPS_SOURCE_FULL_STEP
+from tools.profiling import (
+    GFLOPS_SOURCE_FULL_STEP,
+    GFLOPS_SOURCE_PROXY_FULL_STEP,
+    CpuProxyProfiler,
+)
 from utils.device import (
     get_device,
     prepare_data_loader,
@@ -115,6 +119,20 @@ def _profiled_train_step(
     return outcome._replace(flops=flops)
 
 
+def _proxy_train_forward(config, gpu_list, amp_dtype, use_amp):
+    """Passo medido na cópia do modelo na CPU (TPU/XLA): forward + backward, sem otimizador.
+
+    O otimizador só faz operações elementares, que o profiler não conta como FLOPs; por isso o
+    resultado equivale ao do passo completo medido em CPU/GPU por :func:`_profiled_train_step`.
+    """
+    def forward(shadow, batch):
+        with torch.amp.autocast("cpu", dtype=amp_dtype, enabled=use_amp):
+            loss = shadow(batch, config, gpu_list, None, "train")["loss"]
+        loss.backward()
+
+    return forward
+
+
 def _save_checkpoint(save_params, filename, device=None):
     if device is not None and device.type == "xla":
         if xm is None:
@@ -186,6 +204,12 @@ def train(parameters, config, gpu_list):
     use_amp, amp_dtype, scaler = _configure_mixed_precision(device, precision)
     if use_amp:
         logger.info("AMP habilitado: dtype=%s, GradScaler=%s", amp_dtype, scaler.is_enabled())
+
+    # TPU/XLA: sem FLOPs no profiler do dispositivo; mede-se uma cópia do modelo na CPU (só no mestre).
+    proxy_profiler = (
+        CpuProxyProfiler(model, _proxy_train_forward(config, gpu_list, amp_dtype, use_amp))
+        if device.type == "xla" else None
+    )
 
     # Profiling metrics storage
     profiling_metrics = {
@@ -266,6 +290,12 @@ def train(parameters, config, gpu_list):
                     data[key] = data[key].to(device)
             if device.type == "xla":
                 xla_batch_signature = validate_xla_batch_shape(data, xla_batch_signature)
+                if proxy_profiler is not None and current_epoch == trained_epoch:
+                    proxy_flops = proxy_profiler.measure(step, data)
+                    if proxy_flops is not None:
+                        profiling_metrics["total_flops"] += proxy_flops
+                        profiling_metrics["profiled_batches"] += 1
+                        logger.info("Profiled batch %d (CPU proxy, full step): %.2f GFLOPs", step, proxy_flops / 1e9)
 
             optimizer.zero_grad()
 
@@ -343,6 +373,8 @@ def train(parameters, config, gpu_list):
     if profiling_metrics["profiled_batches"] > 0:
         profiling_metrics["avg_flops_per_batch"] = profiling_metrics["total_flops"] / profiling_metrics["profiled_batches"] # type: ignore
         actual_training_steps = global_step - _initial_global_step
+        # Em XLA cada réplica roda os seus passos; o trabalho total é o do mestre × réplicas.
+        world_size = proxy_profiler.world_size if proxy_profiler is not None else 1
 
         metrics_path = output_path / "profiling_metrics.json"
         with open(metrics_path, "w") as f:
@@ -353,14 +385,16 @@ def train(parameters, config, gpu_list):
                 "actual_training_steps": actual_training_steps,
                 "total_gflops": profiling_metrics["total_flops"] / 1e9,
                 "avg_gflops_per_batch": profiling_metrics["avg_flops_per_batch"] / 1e9,
-                "actual_total_gflops": profiling_metrics["avg_flops_per_batch"] / 1e9 * actual_training_steps,
+                "actual_total_gflops": profiling_metrics["avg_flops_per_batch"] / 1e9 * actual_training_steps * world_size,
+                "world_size": world_size,
                 # Passo completo (forward + backward); arquivos sem esta chave medem só o forward.
-                "gflops_source": GFLOPS_SOURCE_FULL_STEP,
+                "gflops_source": GFLOPS_SOURCE_PROXY_FULL_STEP if proxy_profiler is not None else GFLOPS_SOURCE_FULL_STEP,
             }, f, indent=2)
 
         logger.info(
-            "Profiling complete: %.2f GFLOPs/batch avg, %d steps -> %.1f TFLOPs total",
+            "Profiling complete: %.2f GFLOPs/batch avg, %d steps × %d replicas -> %.1f TFLOPs total",
             profiling_metrics["avg_flops_per_batch"] / 1e9,
             actual_training_steps,
-            profiling_metrics["avg_flops_per_batch"] / 1e9 * actual_training_steps / 1000,
+            world_size,
+            profiling_metrics["avg_flops_per_batch"] / 1e9 * actual_training_steps * world_size / 1000,
         )
