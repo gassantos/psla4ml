@@ -11,7 +11,7 @@ Só recursos que executaram algo entram; hardware nunca usado não tem como ser 
 
 Uso para regenerar a partir de um summary existente::
 
-    python -m experiment.resource_catalog experiment_summary_TPU-20261203.csv
+    python -m experiment.resource_catalog experiment_summary_20261203_TPU.csv
 """
 
 from __future__ import annotations

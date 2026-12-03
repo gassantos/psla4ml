@@ -578,11 +578,19 @@ def _extract_dataset_summary_from_workflow(workflow: ExperimentRun) -> dict[str,
     return defaults
 
 
+def snapshot_id(device_type: str, day: str | None = None) -> str:
+    """Identificador do snapshot, ``<YYYYMMDD>_<TIPO>`` (ex.: ``20261203_TPU``), a data primeiro (D9).
+
+    Os arquivos são ``<tipo>_<snapshot_id>.csv``; com a data antes da classe de hardware, a ordem
+    alfabética dos nomes é a ordem cronológica.
+    """
+    return f"{day or datetime.now().astimezone().strftime('%Y%m%d')}_{device_type}"
+
+
 def _workflow_summary_csv_path(device_type: str, headers: list[str]) -> Path:
     """Arquivo do dia; se o cabeçalho existente for outro, usa um arquivo próprio do esquema."""
     device_type = _resolve_summary_device_type(device_type)
-    suffix = datetime.now().astimezone().strftime("%Y%m%d")
-    return _schema_csv_path(METRICS_DIR, f"experiment_summary_{device_type}-{suffix}", headers)
+    return _schema_csv_path(METRICS_DIR, f"experiment_summary_{snapshot_id(device_type)}", headers)
 
 
 def _schema_csv_path(directory: Path, stem: str, headers: list[str]) -> Path:
@@ -603,7 +611,7 @@ def append_emissions_row(
     output_dir: Path | None = None,
     device_type: str = "",
 ) -> Path:
-    """Acrescenta a linha padrão do CodeCarbon ao ``emissions_<DEVICE>-<DATA>.csv`` do dia.
+    """Acrescenta a linha padrão do CodeCarbon ao ``emissions_<DATA>_<DEVICE>.csv`` do dia.
 
     ``experiment_id`` leva o ``attempt_id`` do workflow, a chave de junção com o
     ``experiment_summary``. A gravação é serializada entre processos porque o
@@ -614,8 +622,7 @@ def append_emissions_row(
     directory = output_dir or METRICS_DIR
     directory.mkdir(parents=True, exist_ok=True)
     headers = list(values)
-    day = datetime.now().astimezone().strftime("%Y%m%d")
-    stem = f"emissions_{_resolve_summary_device_type(device_type)}-{day}"
+    stem = f"emissions_{snapshot_id(_resolve_summary_device_type(device_type))}"
     with FileLock(str(directory / f".{stem}.lock"), timeout=_EMISSIONS_LOCK_TIMEOUT_SEC):
         csv_path = _schema_csv_path(directory, stem, headers)
         write_header = not csv_path.exists()
