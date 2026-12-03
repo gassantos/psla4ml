@@ -38,23 +38,25 @@ def _print_console_safe(text: str = "") -> None:
         print(safe_text)
 
 
-def _write_resource_catalogs() -> None:
-    """Gera o ``resource_catalog_<id>.csv`` de cada ``experiment_summary`` do dia (D1).
+def _write_snapshot_artifacts() -> None:
+    """Gera o catálogo de recursos (D1) e o manifesto (D9) dos snapshots do dia.
 
-    Falhar aqui não derruba o grid: o catálogo se regenera depois com
-    ``python -m experiment.resource_catalog <summary>``.
+    Falhar aqui não derruba o grid: tudo se regenera depois com
+    ``python -m experiment.resource_catalog <summary>`` e ``python -m experiment.manifest <dir>``.
     """
     try:
         from datetime import datetime
 
         from experiment.helpers import METRICS_DIR
+        from experiment.manifest import write_manifests
         from experiment.resource_catalog import write_resource_catalog
 
         today = datetime.now().astimezone().strftime("%Y%m%d")
-        for summary in sorted(METRICS_DIR.glob(f"experiment_summary_*-{today}*.csv")):
+        for summary in sorted(METRICS_DIR.glob(f"experiment_summary_{today}_*.csv")):
             write_resource_catalog(summary)
+        write_manifests(METRICS_DIR, today)  # depois dos catálogos: o manifesto os lista
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Catálogo de recursos em CSV não gerado: %s", exc)
+        logger.warning("Catálogo de recursos e manifesto não gerados: %s", exc)
 
 
 def ensure_gcp_catalog_collection(grid_config_path: str) -> None:
@@ -613,7 +615,7 @@ def run_grid_search_experiments(
 
     logger.info("Grid search concluído com sucesso!")
     logger.info(f"Total de experimentos executados: {len(results)}")
-    _write_resource_catalogs()
+    _write_snapshot_artifacts()
 
     # Exibe resumo SLA pré-execução (impresso + log) para auditoria final.
     state = _load_latest_grid_state()
