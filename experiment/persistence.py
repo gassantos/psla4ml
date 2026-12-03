@@ -115,6 +115,7 @@ def derived_summary_fields(
     emissions_kg = _positive_float(resources.get("emissions_kg_co2"))
     power_w = _positive_float(tpu_power_w)
     tpu_energy_kwh = power_w * time_sec / 3.6e6 if accelerator_type == "TPU" and power_w and time_sec else None
+    energy_source: str | None
     if tpu_energy_kwh is not None:
         energy_source = "estimated_tdp"
     else:
@@ -129,6 +130,61 @@ def derived_summary_fields(
         "schema_version": SUMMARY_SCHEMA_VERSION,
         "memory_scope": MEMORY_SCOPE,
     }
+
+
+# Throughput por núcleo g^p_i (D3): taxa sustentada do processador que executou a tarefa.
+THROUGHPUT_COLUMNS = (
+    "throughput_processor", "throughput_gflops_per_core", "throughput_source", "throughput_precision",
+)
+THROUGHPUT_CPU_PRECISION = "fp64"  # o benchmark de CPU multiplica matrizes numpy em dupla precisão
+# Origens de ``gflops_source`` que são medição; ``estimated`` e ``cpu_time_equivalent`` não servem de taxa.
+_MEASURED_GFLOPS_SOURCES = frozenset({
+    "profiled_full_step", "profiled_extrapolated", "profiled_proxy_full_step", "profiled_proxy_extrapolated",
+})
+
+
+def executing_processor(task_definition: Any, host_accelerator: str) -> str:
+    """Processador que de fato executou a tarefa: ``CPU``, ``GPU`` ou ``TPU``.
+
+    Pelos requisitos declarados na definição (``tpu_cores`` / ``gpu_count``) e desde que o host tenha
+    esse acelerador. Sem definição (resultado legado), vale o acelerador do host.
+    """
+    if task_definition is None:
+        return host_accelerator
+    resources = getattr(task_definition, "resources", None)
+    if host_accelerator == "TPU" and getattr(resources, "tpu_cores", 0) > 0:
+        return "TPU"
+    if host_accelerator == "GPU" and getattr(resources, "gpu_count", 0) > 0:
+        return "GPU"
+    return "CPU"
+
+
+def throughput_summary_fields(
+    resources: Mapping[str, Any], processor: str, units: Any, precision: Any,
+) -> dict[str, Any]:
+    """``g^p_i`` em GFLOP/s por núcleo do processador ``processor`` e a origem do valor (D3).
+
+    - CPU: o benchmark sustentado da máquina (``measured_benchmark``, em fp64);
+    - GPU/TPU: ``total_gflops / tempo da tarefa / nº de unidades`` (``measured_from_run``), só quando
+      o ``total_gflops`` é perfilado. O tempo inclui o que a tarefa faz fora do acelerador (dados,
+      compilação), então é a taxa efetiva, um piso do pico. ``estimated`` e ``cpu_time_equivalent``
+      não são medição de taxa; ficam vazios, e ``vendor_peak`` não é registrado.
+    """
+    empty = {"throughput_processor": processor, "throughput_gflops_per_core": None,
+             "throughput_source": None, "throughput_precision": None}
+    if processor == "CPU":
+        value = _positive_float(resources.get("cpu_gflops_per_core"))
+        if value is None:
+            return empty
+        return {**empty, "throughput_gflops_per_core": value, "throughput_source": "measured_benchmark",
+                "throughput_precision": THROUGHPUT_CPU_PRECISION}
+    gflops = _positive_float(resources.get("total_gflops"))
+    time_sec = _positive_float(resources.get("task_time_sec"))
+    count = _positive_float(units)
+    if resources.get("gflops_source") not in _MEASURED_GFLOPS_SOURCES or not (gflops and time_sec and count):
+        return empty
+    return {**empty, "throughput_gflops_per_core": gflops / time_sec / count,
+            "throughput_source": "measured_from_run", "throughput_precision": precision or None}
 
 
 GRID_PARAM_NAMES = (
@@ -329,7 +385,7 @@ def append_workflow_csv_rows(
         "total_gflops", 
         "gflops_source", "cpu_time_sec", "cpu_gflops_per_core",
         *CODECARBON_COLUMNS,
-        *DERIVED_COLUMNS,
+        *DERIVED_COLUMNS, *THROUGHPUT_COLUMNS,
         # "resources_json", "evaluation_json", "artifacts_json",
         "error_type", "root_error_type", "failure_stage", "error",
         "is_infra_error", "attempt_count", "is_final_attempt",
@@ -348,6 +404,8 @@ def append_workflow_csv_rows(
         for task in workflow.tasks:
             task_definition = definitions.get(task.task_id)
             attempt_count = len(task.attempts)
+            processor = executing_processor(task_definition, accelerator_type)
+            processor_units = context_values.get("tpu_count" if processor == "TPU" else "gpu_count")
             for attempt in task.attempts:
                 metrics = attempt.metrics if isinstance(attempt.metrics, dict) else {}
                 resources = metrics.get("resources", {})
@@ -389,6 +447,9 @@ def append_workflow_csv_rows(
                     "cpu_gflops_per_core": resources.get("cpu_gflops_per_core"),
                     **{column: resources.get(column) for column in CODECARBON_COLUMNS},
                     **derived_summary_fields(resources, accelerator_type, context_values.get("tpu_power_w")),
+                    **throughput_summary_fields(
+                        resources, processor, processor_units, grid_params.get("precision"),
+                    ),
                     # "resources_json": json.dumps(resources, ensure_ascii=False, sort_keys=True),
                     # "evaluation_json": json.dumps(metrics.get("evaluation", {}), ensure_ascii=False, sort_keys=True),
                     # "artifacts_json": json.dumps(attempt.artifacts, ensure_ascii=False, sort_keys=True),
