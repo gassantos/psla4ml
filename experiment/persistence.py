@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .artifact_size import artifact_paths, comm_data_gb, total_size_mb
 from .helpers import METRICS_DIR, cloud_identity, hardware_info
 from .pricing import resolve_price
 from .tpu_power import tpu_power_profile
@@ -105,6 +106,10 @@ def period_seconds() -> float:
     if declared is None and os.getenv(PERIOD_SECONDS_ENV):
         logger.warning("%s inválido (%r); usando %s s.", PERIOD_SECONDS_ENV, os.getenv(PERIOD_SECONDS_ENV), PERIOD_SECONDS)
     return declared if declared is not None else PERIOD_SECONDS
+
+
+# Volume de dados (D6): artefatos da tentativa e dataset + artefatos do workflow, medidos em disco.
+COMM_COLUMNS = ("artifact_size_mb", "comm_data_gb")
 
 
 # Custo e energia por período (D4): c_i e e_i do modelo MILP, e o custo efetivo da tentativa.
@@ -422,7 +427,7 @@ def append_workflow_csv_rows(
         "total_gflops", 
         "gflops_source", "cpu_time_sec", "cpu_gflops_per_core",
         *CODECARBON_COLUMNS,
-        *DERIVED_COLUMNS, *THROUGHPUT_COLUMNS, *PERIOD_COLUMNS,
+        *DERIVED_COLUMNS, *THROUGHPUT_COLUMNS, *PERIOD_COLUMNS, *COMM_COLUMNS,
         # "resources_json", "evaluation_json", "artifacts_json",
         "error_type", "root_error_type", "failure_stage", "error",
         "is_infra_error", "attempt_count", "is_final_attempt",
@@ -433,6 +438,13 @@ def append_workflow_csv_rows(
     definitions = {task.task_id: task for task in definition.tasks} if definition else {}
     dataset_summary = _extract_dataset_summary_from_workflow(workflow)
     accelerator_type = _resolve_summary_device_type(device_type)
+    size_cache: dict[str, float | None] = {}
+    workflow_artifact_paths = list(dict.fromkeys(
+        path for task in workflow.tasks for attempt in task.attempts for path in artifact_paths(attempt.artifacts)
+    ))
+    workflow_comm_gb = comm_data_gb(
+        dataset_summary.get("dataset_size_mb"), [total_size_mb(workflow_artifact_paths, size_cache)],
+    )
 
     with open(csv_path, "a", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=headers)
@@ -485,6 +497,8 @@ def append_workflow_csv_rows(
                     "cpu_gflops_per_core": resources.get("cpu_gflops_per_core"),
                     **{column: resources.get(column) for column in CODECARBON_COLUMNS},
                     **derived,
+                    "artifact_size_mb": total_size_mb(artifact_paths(attempt.artifacts), size_cache),
+                    "comm_data_gb": workflow_comm_gb,
                     **throughput_summary_fields(
                         resources, processor, processor_units, grid_params.get("precision"),
                     ),
