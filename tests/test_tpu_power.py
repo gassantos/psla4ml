@@ -129,3 +129,48 @@ def test_execution_context_carries_the_tpu_columns(monkeypatch):
 
     assert context["tpu_model"] == "v5e-8"
     assert context["tpu_power_w"] > 0 and context["tpu_hbm_gb"] > 0 and context["tpu_power_source"]
+
+
+def test_cpu_task_on_a_tpu_host_keeps_measured_energy_and_no_tpu_estimate():
+    resources = {"task_time_sec": 3600.0, "energy_kwh": 0.05}
+
+    on_cpu = persistence.derived_summary_fields(resources, "TPU", tpu_power_w=400.0, processor="CPU")
+    on_tpu = persistence.derived_summary_fields(resources, "TPU", tpu_power_w=400.0, processor="TPU")
+
+    assert on_cpu["tpu_energy_kwh_est"] is None and on_cpu["energy_source"] == "measured"
+    assert on_tpu["tpu_energy_kwh_est"] == pytest.approx(0.4) and on_tpu["energy_source"] == "estimated_tdp"
+
+
+def test_summary_applies_tpu_energy_only_to_tasks_that_use_the_tpu(monkeypatch, tmp_path):
+    from experiment.workflow import (
+        ExperimentDefinition,
+        ResourceRequirements,
+        TaskDefinition,
+    )
+
+    monkeypatch.setattr(persistence, "METRICS_DIR", tmp_path)
+    monkeypatch.setattr(persistence, "_HOST_DEVICE_TYPE_CACHE", "TPU")
+
+    def run(task_id):
+        return TaskRun(task_id, task_id, task_id, TaskStatus.SUCCEEDED, [TaskExecutionAttempt(
+            f"{task_id}-1", 1, TaskStatus.SUCCEEDED, metrics={"resources": {"task_time_sec": 3600.0, "energy_kwh": 0.01}},
+        )])
+
+    workflow = ExperimentRun("r", "w", "success", [run("ingest"), run("train"), run("eval")])
+    definition = ExperimentDefinition(name="w", experiment_type="nlp", tasks=(
+        TaskDefinition("ingest", "Ingest", resources=ResourceRequirements()),
+        TaskDefinition("train", "Train", resources=ResourceRequirements(tpu_cores=1)),
+        TaskDefinition("eval", "Eval", resources=ResourceRequirements()),
+    ))
+
+    path = persistence.append_workflow_csv_rows(
+        workflow, device_type="TPU", definition=definition,
+        context={"tpu_count": 1, "tpu_model": "v5e-1", "tpu_power_w": 400.0},
+    )
+
+    with open(path, newline="", encoding="utf-8") as file:
+        ingest, train, evaluation = list(csv.DictReader(file))
+    for row in (ingest, evaluation):
+        assert row["tpu_energy_kwh_est"] == "" and row["energy_source"] == "measured"
+        assert row["accelerator_type"] == "TPU"  # o host continua sendo TPU
+    assert float(train["tpu_energy_kwh_est"]) == pytest.approx(0.4) and train["energy_source"] == "estimated_tdp"
