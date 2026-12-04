@@ -141,12 +141,15 @@ def period_summary_fields(
 
 def derived_summary_fields(
     resources: Mapping[str, Any], accelerator_type: str, tpu_power_w: Any = None,
+    processor: str | None = None,
 ) -> dict[str, Any]:
     """Campos derivados de energia, tempo e emissões de uma tentativa.
 
     - ``avg_power_w`` = energia medida / tempo da tarefa (potência média efetiva, em W);
     - ``grid_intensity_gco2_per_kwh`` = emissões / energia (intensidade implícita da rede);
-    - ``tpu_energy_kwh_est`` = ``tpu_power_w`` × tempo, só quando a tarefa rodou em TPU. É um teto
+    - ``tpu_energy_kwh_est`` = ``tpu_power_w`` × tempo, só quando a tarefa rodou em TPU (``processor``,
+      de ``executing_processor``; sem ele vale o acelerador do host). Tarefas de CPU em host TPU ficam
+      como ``measured``. É um teto
       (TDP) e fica separado de ``energy_kwh``: o CodeCarbon não mede TPU e as duas não se somam;
     - ``energy_source`` = ``estimated_tdp`` quando há estimativa de TPU; senão ``measured`` se o
       CodeCarbon trouxe energia; ``None`` sem medição.
@@ -156,7 +159,8 @@ def derived_summary_fields(
     time_sec = _positive_float(resources.get("task_time_sec"))
     emissions_kg = _positive_float(resources.get("emissions_kg_co2"))
     power_w = _positive_float(tpu_power_w)
-    tpu_energy_kwh = power_w * time_sec / 3.6e6 if accelerator_type == "TPU" and power_w and time_sec else None
+    ran_on_tpu = (processor or accelerator_type) == "TPU"
+    tpu_energy_kwh = power_w * time_sec / 3.6e6 if ran_on_tpu and power_w and time_sec else None
     energy_source: str | None
     if tpu_energy_kwh is not None:
         energy_source = "estimated_tdp"
@@ -459,7 +463,9 @@ def append_workflow_csv_rows(
                 metrics = attempt.metrics if isinstance(attempt.metrics, dict) else {}
                 resources = metrics.get("resources", {})
                 resources = resources if isinstance(resources, dict) else {}
-                derived = derived_summary_fields(resources, accelerator_type, context_values.get("tpu_power_w"))
+                derived = derived_summary_fields(
+                    resources, accelerator_type, context_values.get("tpu_power_w"), processor,
+                )
                 writer.writerow({
                     "experiment_run_id": workflow.experiment_run_id,
                     "definition_name": workflow.definition_name,
