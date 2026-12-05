@@ -536,3 +536,17 @@ def test_executor_fills_equivalent_gflops_for_tasks_that_do_not_report_them():
 
     assert resources["gflops_source"] == "cpu_time_equivalent"
     assert resources["total_gflops"] == pytest.approx(resources["cpu_time_sec"] * 5.0)
+
+
+@pytest.mark.real_codecarbon
+def test_real_codecarbon_tracker_integrates_with_the_collector(tmp_path):
+    """Integração com o CodeCarbon de verdade (lenta: rede e threads); o resto da suíte usa tracker offline."""
+    collector = TaskTelemetryCollector(
+        enable_emissions=True, emissions_output_dir=tmp_path, prewarm_cuda_probe=False, cpu_gflops_provider=lambda: 1.0,
+    )
+
+    _, metrics, error = collector.measure(lambda: _busy_cpu(0.2) or {}, task_id="t", attempt_id="a1", experiment_run_id="r1")
+
+    assert error is None
+    assert metrics["task_time_sec"] >= 0.2
+    assert metrics["energy_kwh"] is None or metrics["energy_kwh"] >= 0

@@ -29,6 +29,42 @@ def isolated_metrics_dir(tmp_path, monkeypatch):
     return metrics_dir
 
 
+class _OfflineEmissionsTracker:
+    """Substituto do ``EmissionsTracker``: sem rede (geolocalização), sem threads e sem medir nada.
+
+    O real gasta ~4 a 8 s por tarefa só em chamadas HTTP e ``join`` de threads, e os testes de
+    workflow não afirmam nada sobre a energia medida. ``final_emissions_data`` fica ``None``: a
+    tentativa registra energia vazia, como num ambiente sem medição.
+    """
+
+    final_emissions_data = None
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def start(self):
+        return None
+
+    def stop(self):
+        return None
+
+
+@pytest.fixture(autouse=True)
+def fast_telemetry(request, monkeypatch):
+    """Evita o custo fixo de telemetria real em cada tarefa dos testes (rede do CodeCarbon, sonda CUDA).
+
+    Para usar o CodeCarbon real marque o teste com ``@pytest.mark.real_codecarbon`` ou rode a suíte com
+    ``PSLA4ML_REAL_CODECARBON=1``. Testes que já injetam ``tracker_factory`` ou substituem
+    ``EmissionsTracker``/``_warmup_cuda_runtime`` por conta própria não são afetados.
+    """
+    if os.environ.get("PSLA4ML_REAL_CODECARBON") or request.node.get_closest_marker("real_codecarbon"):
+        return
+    from experiment import task_telemetry
+
+    monkeypatch.setattr(task_telemetry, "EmissionsTracker", _OfflineEmissionsTracker)
+    monkeypatch.setattr(task_telemetry, "_warmup_cuda_runtime", lambda: None)
+
+
 # ---------------------------------------------------------------------------
 # Modelo mínimo para ser usado nos testes de otimizador, checkpoint, etc.
 # ---------------------------------------------------------------------------
