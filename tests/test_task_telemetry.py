@@ -255,7 +255,8 @@ def test_default_tracker_isolates_energy_by_process(monkeypatch, tmp_path):
 
     assert kwargs["tracking_mode"] == "process"
     # A linha vai ao CSV consolidado, não a um arquivo por tentativa.
-    assert kwargs["save_to_file"] is False
+    assert kwargs["output_methods"] == []
+    assert "save_to_file" not in kwargs  # parâmetro descontinuado no CodeCarbon
     assert "output_file" not in kwargs
     assert kwargs["experiment_id"] == "r1"
 

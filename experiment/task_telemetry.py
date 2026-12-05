@@ -287,12 +287,12 @@ def _default_tracker(
 ) -> Any:
 
     safe_task_id = task_id or "task"
-    # save_to_file=False: a linha vai ao CSV consolidado (append_emissions_row), com lock entre workers.
+    # output_methods=[]: nenhuma saída do CodeCarbon; a linha vai ao CSV consolidado (append_emissions_row), com lock entre workers.
     options: dict[str, Any] = {"experiment_id": experiment_run_id} if experiment_run_id else {}
     return EmissionsTracker(
         project_name=f"workflow-{safe_task_id}",
         output_dir=output_dir.as_posix(),
-        save_to_file=False,
+        output_methods=[],
         log_level="error",
         **options,
         # O CodeCarbon aplica o modo só a CPU e RAM; a GPU segue lendo o dispositivo inteiro (NVML).
