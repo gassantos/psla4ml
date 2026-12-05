@@ -74,3 +74,6 @@ dev = [
 testpaths = ["tests"]
 addopts = "-v --tb=short"
 cache_dir = "output/.pytest_cache"
+markers = [
+    "real_codecarbon: usa o CodeCarbon real (rede e threads); sem isto os testes usam um tracker offline",
+]
