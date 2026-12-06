@@ -425,7 +425,7 @@ def append_workflow_csv_rows(
         "attempt_id", "attempt_number", "attempt_status", "started_at", "completed_at",
         "task_time_sec", "avg_ram_mb", "peak_ram_mb", "vram_mb", "peak_vram_mb",
         "energy_kwh", "emissions_kg_co2", "cost_usd", "water_litter",
-        "dataset_size_mb", "dataset_tokens_per_document", "dataset_document_count",
+        "dataset_name", "dataset_size_mb", "dataset_tokens_per_document", "dataset_document_count",
         "dataset_chunk_count", "dataset_train_samples", "dataset_valid_samples",
         "dataset_test_samples",
         "total_gflops", 
@@ -490,6 +490,7 @@ def append_workflow_csv_rows(
                     "emissions_kg_co2": resources.get("emissions_kg_co2"),
                     "water_litter": resources.get("water_litter"),
                     "cost_usd": resources.get("cost_usd"),
+                    "dataset_name": dataset_summary.get("dataset_name"),
                     "dataset_size_mb": dataset_summary.get("dataset_size_mb"),
                     "dataset_tokens_per_document": dataset_summary.get("dataset_tokens_per_document"),
                     "dataset_document_count": dataset_summary.get("dataset_document_count"),
@@ -547,9 +548,27 @@ def legacy_result_context(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _dataset_name(dataset: Mapping[str, Any]) -> str | None:
+    """Identidade do dataset (``dataset_id[/dataset_config]``), distinta do ``definition_name`` do grid.
+
+    Vem dos metadados da ingestão; sem eles, deriva da URI (``hf://datasets/<id>`` ou ``data/<id>.json``).
+    """
+    name = str(dataset.get("dataset_id") or "").strip()
+    if not name:
+        uri = str(dataset.get("uri") or "").strip()
+        name = uri.removeprefix("hf://datasets/")
+        if name == uri and uri.startswith("data/") and uri.endswith(".json"):
+            name = uri[len("data/"):-len(".json")]
+    if not name:
+        return None
+    config = str(dataset.get("dataset_config") or "").strip()
+    return f"{name}/{config}" if config else name
+
+
 def _extract_dataset_summary_from_workflow(workflow: ExperimentRun) -> dict[str, Any]:
     """Extrai estatísticas do dataset a partir da tarefa de ingestão do workflow."""
     defaults: dict[str, Any] = {
+        "dataset_name": None,
         "dataset_size_mb": None,
         "dataset_tokens_per_document": None,
         "dataset_document_count": None,
@@ -573,6 +592,7 @@ def _extract_dataset_summary_from_workflow(workflow: ExperimentRun) -> dict[str,
             if not isinstance(dataset, dict):
                 continue
             summary = dict(defaults)
+            summary["dataset_name"] = _dataset_name(dataset)
             summary["dataset_size_mb"] = dataset.get("dataset_size_mb")
             summary["dataset_tokens_per_document"] = dataset.get("tokens_per_document")
             summary["dataset_document_count"] = dataset.get("document_count")

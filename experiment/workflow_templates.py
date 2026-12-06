@@ -298,6 +298,8 @@ def build_huggingface_task_functions(
         dataset = workflow.tasks[0].outputs[0]
         dataset_metrics = {
             **metadata,
+            "dataset_id": dataset.metadata["dataset_id"],
+            "dataset_config": dataset.metadata.get("dataset_config"),
             "version": dataset.version,
             "uri": dataset.uri,
             "splits": dataset.metadata["splits"],
