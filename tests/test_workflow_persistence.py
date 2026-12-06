@@ -438,6 +438,8 @@ def test_append_workflow_csv_rows_propagates_dataset_statistics_columns(monkeypa
                         TaskStatus.SUCCEEDED,
                         metrics={
                             "dataset": {
+                                "dataset_id": "org/corpus",
+                                "dataset_config": "pt",
                                 "dataset_size_mb": 12.34,
                                 "tokens_per_document": 87.5,
                                 "document_count": 120,
@@ -467,6 +469,7 @@ def test_append_workflow_csv_rows_propagates_dataset_statistics_columns(monkeypa
 
     assert len(rows) == 2
     for row in rows:
+        assert row["dataset_name"] == "org/corpus/pt"
         assert float(row["dataset_size_mb"]) == pytest.approx(12.34)
         assert float(row["dataset_tokens_per_document"]) == pytest.approx(87.5)
         assert int(row["dataset_document_count"]) == 120
@@ -474,6 +477,18 @@ def test_append_workflow_csv_rows_propagates_dataset_statistics_columns(monkeypa
         assert int(row["dataset_train_samples"]) == 100
         assert int(row["dataset_valid_samples"]) == 10
         assert int(row["dataset_test_samples"]) == 10
+
+@pytest.mark.parametrize("dataset, expected", [
+    ({"dataset_id": "train_task2"}, "train_task2"),
+    ({"dataset_id": "org/ds", "dataset_config": "en"}, "org/ds/en"),
+    ({"uri": "hf://datasets/org/ds"}, "org/ds"),
+    ({"uri": "data/train_task2.json"}, "train_task2"),
+    ({"uri": "s3://outro"}, "s3://outro"),
+    ({}, None),
+])
+def test_dataset_name_resolution(dataset, expected):
+    assert persistence._dataset_name(dataset) == expected
+
 
 def _legacy_row_kwargs(**overrides):
     kwargs = {
