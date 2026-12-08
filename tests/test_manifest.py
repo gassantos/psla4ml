@@ -134,7 +134,7 @@ def test_manifest_declares_the_files_period_schema_and_pairing(monkeypatch, tmp_
     assert path.name == "manifest_20261203_TPU.json" and data["dataset_id"] == "20261203_TPU"
     assert data["files"] == {
         "summary": ["experiment_summary_20261203_TPU.csv"], "emissions": ["emissions_20261203_TPU.csv"],
-        "catalog": ["resource_catalog_20261203_TPU.csv"], "requirements": [],
+        "catalog": ["resource_catalog_20261203_TPU.csv"],
     }
     assert data["period_seconds"] == 60 and data["schema_version"] == "2.0"
     assert data["tariffs_version"] is None  # nunca inventada
@@ -219,3 +219,21 @@ def test_command_line(tmp_path, capsys):
     assert (tmp_path / "emissions_TPU-20200101.csv").exists()
     manifest.main([str(tmp_path), "--migrate", "--apply"])
     assert (tmp_path / "emissions_20200101_TPU.csv").exists()
+
+
+def test_repeated_header_row_is_ignored_and_pairing_stays_valid(tmp_path):
+    from experiment.manifest import read_data_rows
+
+    path = tmp_path / "experiment_summary_20261205_GPU.csv"
+    path.write_text(
+        "experiment_run_id,attempt_id,period_seconds\n"
+        "run-1,a-1,60\n"
+        "experiment_run_id,attempt_id,period_seconds\n"
+        "run-2,a-2,60\n",
+        encoding="utf-8",
+    )
+
+    rows = read_data_rows(path)
+
+    assert [row["experiment_run_id"] for row in rows] == ["run-1", "run-2"]
+    assert {row["period_seconds"] for row in rows} == {"60"}

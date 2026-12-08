@@ -426,7 +426,8 @@ def test_grid_summary_records_fixed_hyperparameters_from_the_combination_config(
         assert row["grid_dropout"] == "0.1" and row["grid_seed"] == "42"
         assert row["grid_num_epochs"] == "4" and row["grid_max_seq_length"] == "256"
         assert row["grid_optimizer"] == "adamw" and row["grid_batch_size"] == "8"
-        assert row["grid_environment"] == ""  # sem runtime_profile no config nem na grade
+        # Sem runtime_profile no config nem na grade, o ambiente é inferido do acelerador do host.
+        assert row["grid_environment"] == row["accelerator_type"]
 
 
 def test_grid_summary_prefers_grid_value_over_config_value(monkeypatch, tmp_path):
