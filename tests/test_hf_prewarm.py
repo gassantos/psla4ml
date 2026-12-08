@@ -77,6 +77,8 @@ def test_prewarm_custom_splits(tmp_path):
 def test_prewarm_dataset_called_before_offline_mode():
     """_prewarm_huggingface_dataset deve ser invocado antes de _enable_hf_offline_mode."""
     call_sequence: list[str] = []
+    # Sem isolar os artefatos do snapshot, o manifesto leria a tabela de TPU sob o mock de ``open`` e o
+    # ``lru_cache`` guardaria ``{}`` para o resto da sessão (quebrando test_manifest e test_tpu_power).
 
     def _fake_prewarm_dataset(*a, **kw):
         call_sequence.append("prewarm_dataset")
@@ -92,6 +94,7 @@ def test_prewarm_dataset_called_before_offline_mode():
          patch("cli.runners.run_grid_search", return_value=[]), \
          patch("cli.sla_summary._load_latest_grid_state", return_value={}), \
          patch("cli.sla_summary._emit_sla_execution_summary"), \
+         patch("cli.runners._write_snapshot_artifacts"), \
          patch("builtins.open", mock_open(read_data="{}")):
         from cli.runners import run_grid_search_experiments
         run_grid_search_experiments(
