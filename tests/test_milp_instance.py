@@ -472,7 +472,8 @@ class TestReadPersistedFiles:
         assert local["status"] == "success"
         assert local["configured_environment"] == "LOCAL"
         assert local["selected_environment"] == "machine-1"
-        assert local["grid_params"] == {"batch_size": 8}
+        # O ambiente não declarado na grade é inferido do acelerador (device_type="CPU" no writer).
+        assert local["grid_params"] == {"batch_size": 8, "environment": "CPU"}
         assert local["started_at"] == "2026-10-20T10:00:00-03:00"
         assert local["resources"] == {
             "energy_kwh": pytest.approx(0.0018),

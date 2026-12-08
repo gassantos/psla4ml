@@ -8,6 +8,7 @@ from experiment.workflow import (
     ExperimentDefinition,
     ExperimentRun,
     ResourceRequirements,
+    TaskActivity,
     TaskDefinition,
     TaskExecutionAttempt,
     TaskRun,
@@ -121,3 +122,72 @@ def test_summary_uses_the_processor_that_ran_each_task(monkeypatch, tmp_path):
     assert (train["throughput_processor"], train["throughput_source"]) == ("TPU", "measured_from_run")
     assert float(train["throughput_gflops_per_core"]) == pytest.approx(5.0)  # 500 / 100 s / 1 núcleo
     assert train["throughput_precision"] == "bf16"
+
+
+@pytest.mark.parametrize(
+    ("host", "activity", "gpu_model", "expected"),
+    [
+        ("GPU", TaskActivity.ADAPTATION, "NVIDIA GeForce RTX 2050", "GPU"),  # treino sem gpu_count declarado
+        ("GPU", TaskActivity.PRETRAINING, "NVIDIA T4", "GPU"),
+        ("GPU", TaskActivity.ADAPTATION, None, "CPU"),  # sem gpu_model não há GPU identificada
+        ("GPU", TaskActivity.ADAPTATION, "  ", "CPU"),
+        ("GPU", TaskActivity.INGESTION, "NVIDIA T4", "CPU"),
+        ("GPU", TaskActivity.EVALUATION_MONITORING, "NVIDIA T4", "CPU"),
+        ("CPU", TaskActivity.ADAPTATION, "NVIDIA T4", "CPU"),  # host sem acelerador
+        ("TPU", TaskActivity.ADAPTATION, "NVIDIA T4", "CPU"),
+    ],
+)
+def test_training_activity_on_a_gpu_host_runs_on_the_gpu_without_declared_gpu_count(
+    host, activity, gpu_model, expected,
+):
+    definition = TaskDefinition("t", "T", activity=activity, resources=ResourceRequirements(gpu_count=0))
+
+    assert persistence.executing_processor(definition, host, gpu_model) == expected
+
+
+def _gpu_host_summary(monkeypatch, tmp_path, grid_params):
+    monkeypatch.setattr(persistence, "METRICS_DIR", tmp_path)
+    monkeypatch.setattr(persistence, "_HOST_DEVICE_TYPE_CACHE", "GPU")
+    train = {"task_time_sec": 20.0, "total_gflops": 2000.0, "gflops_source": "profiled_full_step",
+             "cpu_gflops_per_core": 8.0}
+    ingest = {"task_time_sec": 1.0, "total_gflops": 1.0, "gflops_source": "cpu_time_equivalent",
+              "cpu_gflops_per_core": 8.0}
+
+    def run(task_id, resources):
+        return TaskRun(task_id, task_id, "train", TaskStatus.SUCCEEDED, [
+            TaskExecutionAttempt(f"{task_id}-1", 1, TaskStatus.SUCCEEDED, metrics={"resources": resources}),
+        ])
+
+    workflow = ExperimentRun("r", "w", "success", [run("ingest", ingest), run("adapt", train)])
+    definition = ExperimentDefinition(name="w", experiment_type="nlp", tasks=(
+        TaskDefinition("ingest", "Ingest", activity=TaskActivity.INGESTION, resources=ResourceRequirements()),
+        # O grid não declarou o ambiente: gpu_count fica 0 mesmo com a GPU em uso.
+        TaskDefinition("adapt", "Adapt", activity=TaskActivity.ADAPTATION, resources=ResourceRequirements()),
+    ))
+    path = persistence.append_workflow_csv_rows(
+        workflow, device_type="GPU", definition=definition,
+        context={"gpu_count": 1, "gpu_model": "NVIDIA GeForce RTX 2050", "grid_params": grid_params},
+    )
+    with open(path, newline="", encoding="utf-8") as file:
+        return list(csv.DictReader(file))
+
+
+def test_summary_records_the_training_on_the_gpu_with_its_measured_throughput(monkeypatch, tmp_path):
+    ingest, adapt = _gpu_host_summary(monkeypatch, tmp_path, {"precision": "fp16"})
+
+    assert (ingest["throughput_processor"], ingest["throughput_source"]) == ("CPU", "measured_benchmark")
+    assert (adapt["throughput_processor"], adapt["throughput_source"]) == ("GPU", "measured_from_run")
+    assert float(adapt["throughput_gflops_per_core"]) == pytest.approx(100.0)  # 2000 / 20 s / 1 GPU
+    assert adapt["throughput_precision"] == "fp16"
+
+
+def test_grid_environment_is_inferred_from_the_host_accelerator_when_not_declared(monkeypatch, tmp_path):
+    rows = _gpu_host_summary(monkeypatch, tmp_path, {"precision": "fp16"})
+
+    assert {row["grid_environment"] for row in rows} == {"GPU"}
+
+
+def test_declared_grid_environment_is_kept(monkeypatch, tmp_path):
+    rows = _gpu_host_summary(monkeypatch, tmp_path, {"precision": "fp16", "environment": "colab-t4"})
+
+    assert {row["grid_environment"] for row in rows} == {"colab-t4"}

@@ -762,3 +762,48 @@ def test_summary_records_the_cloud_identity_columns(monkeypatch, tmp_path):
     assert row["instance_type"] == "g2-standard-12"
     assert row["region"] == "us-west4" and row["zone"] == "us-west4-a"
     assert row["cloud_identity_source"] == "metadata"
+
+
+def test_append_workflow_csv_rows_concurrent_writers_write_a_single_header(monkeypatch, tmp_path):
+    """Workers paralelos que terminam juntos não podem repetir o cabeçalho no meio do CSV."""
+    import threading
+    import time
+
+    monkeypatch.setattr(persistence, "METRICS_DIR", tmp_path)
+    original = persistence._workflow_summary_csv_path
+
+    def slow_path(*args, **kwargs):
+        path = original(*args, **kwargs)
+        time.sleep(0.05)  # alarga a janela entre "arquivo existe?" e a gravação do cabeçalho
+        return path
+
+    monkeypatch.setattr(persistence, "_workflow_summary_csv_path", slow_path)
+    workers = 8
+    barrier = threading.Barrier(workers)
+    errors: list[BaseException] = []
+
+    def write(index: int) -> None:
+        run = ExperimentRun(
+            f"run-{index}", f"grid-experiment-{index}", "success",
+            [TaskRun("adapt_model", "Adaptar modelo", "train", TaskStatus.SUCCEEDED,
+                     [TaskExecutionAttempt(f"a-{index}", 1, TaskStatus.SUCCEEDED)])],
+        )
+        try:
+            barrier.wait()
+            persistence.append_workflow_csv_rows(run, device_type="CPU")
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write, args=(i,)) for i in range(workers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors
+    [csv_path] = tmp_path.glob("experiment_summary_*.csv")
+    lines = csv_path.read_text(encoding="utf-8").splitlines()
+    assert sum(line.startswith("experiment_run_id,") for line in lines) == 1
+    assert len(lines) == workers + 1
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        assert {row["experiment_run_id"] for row in csv.DictReader(f)} == {f"run-{i}" for i in range(workers)}
