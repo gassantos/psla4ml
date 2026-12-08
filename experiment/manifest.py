@@ -40,7 +40,6 @@ KINDS = {
     "summary": "experiment_summary",
     "emissions": "emissions",
     "catalog": "resource_catalog",
-    "requirements": "user_requirements",
 }
 _KIND_BY_PREFIX = {prefix: kind for kind, prefix in KINDS.items()}
 _PREFIXES = "|".join(sorted(KINDS.values(), key=len, reverse=True))
@@ -66,7 +65,7 @@ def dataset_id_of(name: str) -> str | None:
 
 
 def snapshot_files(directory: Path, dataset_id: str) -> dict[str, list[str]]:
-    """Arquivos do snapshot por tipo (``summary``, ``emissions``, ``catalog``, ``requirements``), ordenados."""
+    """Arquivos do snapshot por tipo (``summary``, ``emissions``, ``catalog``), ordenados."""
     files: dict[str, list[str]] = {kind: [] for kind in KINDS}
     for path in sorted(directory.glob(f"*_{dataset_id}*.csv")):
         match = _CANONICAL.match(path.name)
@@ -75,11 +74,26 @@ def snapshot_files(directory: Path, dataset_id: str) -> dict[str, list[str]]:
     return files
 
 
+def read_data_rows(path: Path) -> list[dict[str, str]]:
+    """Linhas de dados de um CSV, sem cabeçalhos repetidos no meio do arquivo.
+
+    Um cabeçalho repetido (artefato de gravações concorrentes antigas) apareceria como um run extra
+    chamado ``experiment_run_id``; é descartado com aviso.
+    """
+    with open(path, newline="", encoding="utf-8") as file:
+        reader = csv.DictReader(file)
+        header = reader.fieldnames or []
+        all_rows = list(reader)
+    rows = [row for row in all_rows if [row.get(name) for name in header] != header]
+    dropped = len(all_rows) - len(rows)
+    if dropped:
+        logger.warning("%s: %d linha(s) de cabeçalho repetida(s) ignorada(s).", path.name, dropped)
+    return rows
+
+
 def _read_rows(directory: Path, names: Sequence[str]) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
-    for name in names:
-        with open(directory / name, newline="", encoding="utf-8") as file:
-            rows.extend(csv.DictReader(file))
+    for name in names:         rows.extend(read_data_rows(directory / name))
     return rows
 
 

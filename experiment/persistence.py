@@ -24,6 +24,7 @@ from .tpu_power import tpu_power_profile
 from .workflow import (
     ExperimentDefinition,
     ExperimentRun,
+    TaskActivity,
     TaskExecutionAttempt,
     TaskRun,
     TaskStatus,
@@ -189,19 +190,30 @@ _MEASURED_GFLOPS_SOURCES = frozenset({
 })
 
 
-def executing_processor(task_definition: Any, host_accelerator: str) -> str:
+# Atividades equivalentes a treino: rodam no acelerador do host mesmo sem ``gpu_count`` declarado.
+_TRAINING_ACTIVITIES = frozenset({TaskActivity.ADAPTATION, TaskActivity.PRETRAINING})
+
+
+def executing_processor(task_definition: Any, host_accelerator: str, gpu_model: Any = None) -> str:
     """Processador que de fato executou a tarefa: ``CPU``, ``GPU`` ou ``TPU``.
 
     Pelos requisitos declarados na definição (``tpu_cores`` / ``gpu_count``) e desde que o host tenha
-    esse acelerador. Sem definição (resultado legado), vale o acelerador do host.
+    esse acelerador. Uma tarefa de treino (adaptação ou pré-treino) em host GPU com ``gpu_model``
+    identificado conta como GPU mesmo sem ``gpu_count`` declarado: o grid só o declara quando o
+    ambiente traz ``gpu``, e sem isso o treino na GPU era gravado como CPU. Ingestão e avaliação
+    seguem na CPU. Sem definição (resultado legado), vale o acelerador do host.
     """
     if task_definition is None:
         return host_accelerator
     resources = getattr(task_definition, "resources", None)
     if host_accelerator == "TPU" and getattr(resources, "tpu_cores", 0) > 0:
         return "TPU"
-    if host_accelerator == "GPU" and getattr(resources, "gpu_count", 0) > 0:
-        return "GPU"
+    if host_accelerator == "GPU":
+        trains_on_gpu = getattr(task_definition, "activity", None) in _TRAINING_ACTIVITIES and bool(
+            str(gpu_model or "").strip()
+        )
+        if getattr(resources, "gpu_count", 0) > 0 or trains_on_gpu:
+            return "GPU"
     return "CPU"
 
 
@@ -437,11 +449,11 @@ def append_workflow_csv_rows(
         "is_infra_error", "attempt_count", "is_final_attempt",
         *CONTEXT_COLUMNS, *GRID_PARAM_COLUMNS,
     ]
-    csv_path = _workflow_summary_csv_path(device_type, headers)
-    write_header = not csv_path.exists()
     definitions = {task.task_id: task for task in definition.tasks} if definition else {}
     dataset_summary = _extract_dataset_summary_from_workflow(workflow)
     accelerator_type = _resolve_summary_device_type(device_type)
+    # Sem ambiente declarado na grade, o ambiente do experimento é o acelerador do host (GPU/TPU/CPU).
+    context_values["grid_environment"] = context_values.get("grid_environment") or accelerator_type
     size_cache: dict[str, float | None] = {}
     workflow_artifact_paths = list(dict.fromkeys(
         path for task in workflow.tasks for attempt in task.attempts for path in artifact_paths(attempt.artifacts)
@@ -450,82 +462,102 @@ def append_workflow_csv_rows(
         dataset_summary.get("dataset_size_mb"), [total_size_mb(workflow_artifact_paths, size_cache)],
     )
 
-    with open(csv_path, "a", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=headers)
-        if write_header:
-            writer.writeheader()
-        for task in workflow.tasks:
-            task_definition = definitions.get(task.task_id)
-            attempt_count = len(task.attempts)
-            processor = executing_processor(task_definition, accelerator_type)
-            processor_units = context_values.get("tpu_count" if processor == "TPU" else "gpu_count")
-            for attempt in task.attempts:
-                metrics = attempt.metrics if isinstance(attempt.metrics, dict) else {}
-                resources = metrics.get("resources", {})
-                resources = resources if isinstance(resources, dict) else {}
-                derived = derived_summary_fields(
-                    resources, accelerator_type, context_values.get("tpu_power_w"), processor,
-                )
-                writer.writerow({
-                    "experiment_run_id": workflow.experiment_run_id,
-                    "definition_name": workflow.definition_name,
-                    "workflow_status": workflow.status,
-                    "task_id": task.task_id,
-                    "task_name": task.name,
-                    "task_type": task.task_type,
-                    "activity": task_definition.activity.value if task_definition else None,
-                    "regime": task_definition.regime.value if task_definition else None,
-                    "task_status": task.status.value,
-                    "attempt_id": attempt.attempt_id,
-                    "attempt_number": attempt.attempt_number,
-                    "attempt_status": attempt.status.value,
-                    "started_at": attempt.started_at,
-                    "completed_at": attempt.completed_at,
-                    "task_time_sec": resources.get("task_time_sec"),
-                    "avg_ram_mb": resources.get("avg_ram_mb"),
-                    "peak_ram_mb": resources.get("peak_ram_mb"),
-                    "vram_mb": resources.get("vram_mb"),
-                    "peak_vram_mb": resources.get("peak_vram_mb"),
-                    "energy_kwh": resources.get("energy_kwh"),
-                    "emissions_kg_co2": resources.get("emissions_kg_co2"),
-                    "water_litter": resources.get("water_litter"),
-                    "cost_usd": resources.get("cost_usd"),
-                    "dataset_name": dataset_summary.get("dataset_name"),
-                    "dataset_size_mb": dataset_summary.get("dataset_size_mb"),
-                    "dataset_tokens_per_document": dataset_summary.get("dataset_tokens_per_document"),
-                    "dataset_document_count": dataset_summary.get("dataset_document_count"),
-                    "dataset_chunk_count": dataset_summary.get("dataset_chunk_count"),
-                    "dataset_train_samples": dataset_summary.get("dataset_train_samples"),
-                    "dataset_valid_samples": dataset_summary.get("dataset_valid_samples"),
-                    "dataset_test_samples": dataset_summary.get("dataset_test_samples"),
-                    "total_gflops": resources.get("total_gflops"),
-                    "gflops_source": resources.get("gflops_source"),
-                    "cpu_time_sec": resources.get("cpu_time_sec"),
-                    "cpu_gflops_per_core": resources.get("cpu_gflops_per_core"),
-                    **{column: resources.get(column) for column in CODECARBON_COLUMNS},
-                    **derived,
-                    "artifact_size_mb": total_size_mb(artifact_paths(attempt.artifacts), size_cache),
-                    "comm_data_gb": workflow_comm_gb,
-                    **throughput_summary_fields(
-                        resources, processor, processor_units, grid_params.get("precision"),
-                    ),
-                    **period_summary_fields(
-                        resources, derived["avg_power_w"], context_values.get("price_usd_per_hour"),
-                        context_values.get("tpu_power_w"), processor, derived["period_seconds"],
-                    ),
-                    # "resources_json": json.dumps(resources, ensure_ascii=False, sort_keys=True),
-                    # "evaluation_json": json.dumps(metrics.get("evaluation", {}), ensure_ascii=False, sort_keys=True),
-                    # "artifacts_json": json.dumps(attempt.artifacts, ensure_ascii=False, sort_keys=True),
-                    "error_type": attempt.error_type,
-                    "root_error_type": attempt.root_error_type,
-                    "failure_stage": attempt.failure_stage,
-                    "error": attempt.error,
-                    "is_infra_error": attempt.error_type == "InfraError" if attempt.error_type else False,
-                    "attempt_count": attempt_count,
-                    "is_final_attempt": attempt.attempt_number == attempt_count,
-                    **context_values,
-                })
+    # Workers paralelos terminam quase juntos: sem o lock, dois processos veem o arquivo inexistente e
+    # ambos gravam o cabeçalho, que vira uma linha de dados no meio do CSV.
+    from filelock import FileLock
+
+    METRICS_DIR.mkdir(parents=True, exist_ok=True)
+    lock_name = f".experiment_summary_{snapshot_id(accelerator_type)}.lock"
+    with FileLock(str(METRICS_DIR / lock_name), timeout=_EMISSIONS_LOCK_TIMEOUT_SEC):
+        csv_path = _workflow_summary_csv_path(device_type, headers)
+        write_header = not csv_path.exists() or csv_path.stat().st_size == 0
+        with open(csv_path, "a", newline="", encoding="utf-8") as file:
+            _write_summary_rows(file, headers, write_header, workflow, definitions, accelerator_type,
+                                context_values, grid_params, dataset_summary, workflow_comm_gb, size_cache)
     return csv_path
+
+
+def _write_summary_rows(
+    file: Any, headers: list[str], write_header: bool, workflow: ExperimentRun,
+    definitions: Mapping[str, Any], accelerator_type: str, context_values: Mapping[str, Any],
+    grid_params: Mapping[str, Any], dataset_summary: Mapping[str, Any], workflow_comm_gb: float | None,
+    size_cache: dict[str, float | None],
+) -> None:
+    """Grava as linhas (e o cabeçalho, se novo) do workflow em ``file``; chamada com o lock tomado."""
+    writer = csv.DictWriter(file, fieldnames=headers)
+    if write_header:
+        writer.writeheader()
+    for task in workflow.tasks:
+        task_definition = definitions.get(task.task_id)
+        attempt_count = len(task.attempts)
+        processor = executing_processor(task_definition, accelerator_type, context_values.get("gpu_model"))
+        processor_units = context_values.get("tpu_count" if processor == "TPU" else "gpu_count")
+        for attempt in task.attempts:
+            metrics = attempt.metrics if isinstance(attempt.metrics, dict) else {}
+            resources = metrics.get("resources", {})
+            resources = resources if isinstance(resources, dict) else {}
+            derived = derived_summary_fields(
+                resources, accelerator_type, context_values.get("tpu_power_w"), processor,
+            )
+            writer.writerow({
+                "experiment_run_id": workflow.experiment_run_id,
+                "definition_name": workflow.definition_name,
+                "workflow_status": workflow.status,
+                "task_id": task.task_id,
+                "task_name": task.name,
+                "task_type": task.task_type,
+                "activity": task_definition.activity.value if task_definition else None,
+                "regime": task_definition.regime.value if task_definition else None,
+                "task_status": task.status.value,
+                "attempt_id": attempt.attempt_id,
+                "attempt_number": attempt.attempt_number,
+                "attempt_status": attempt.status.value,
+                "started_at": attempt.started_at,
+                "completed_at": attempt.completed_at,
+                "task_time_sec": resources.get("task_time_sec"),
+                "avg_ram_mb": resources.get("avg_ram_mb"),
+                "peak_ram_mb": resources.get("peak_ram_mb"),
+                "vram_mb": resources.get("vram_mb"),
+                "peak_vram_mb": resources.get("peak_vram_mb"),
+                "energy_kwh": resources.get("energy_kwh"),
+                "emissions_kg_co2": resources.get("emissions_kg_co2"),
+                "water_litter": resources.get("water_litter"),
+                "cost_usd": resources.get("cost_usd"),
+                "dataset_name": dataset_summary.get("dataset_name"),
+                "dataset_size_mb": dataset_summary.get("dataset_size_mb"),
+                "dataset_tokens_per_document": dataset_summary.get("dataset_tokens_per_document"),
+                "dataset_document_count": dataset_summary.get("dataset_document_count"),
+                "dataset_chunk_count": dataset_summary.get("dataset_chunk_count"),
+                "dataset_train_samples": dataset_summary.get("dataset_train_samples"),
+                "dataset_valid_samples": dataset_summary.get("dataset_valid_samples"),
+                "dataset_test_samples": dataset_summary.get("dataset_test_samples"),
+                "total_gflops": resources.get("total_gflops"),
+                "gflops_source": resources.get("gflops_source"),
+                "cpu_time_sec": resources.get("cpu_time_sec"),
+                "cpu_gflops_per_core": resources.get("cpu_gflops_per_core"),
+                **{column: resources.get(column) for column in CODECARBON_COLUMNS},
+                **derived,
+                "artifact_size_mb": total_size_mb(artifact_paths(attempt.artifacts), size_cache),
+                "comm_data_gb": workflow_comm_gb,
+                **throughput_summary_fields(
+                    resources, processor, processor_units, grid_params.get("precision"),
+                ),
+                **period_summary_fields(
+                    resources, derived["avg_power_w"], context_values.get("price_usd_per_hour"),
+                    context_values.get("tpu_power_w"), processor, derived["period_seconds"],
+                ),
+                # "resources_json": json.dumps(resources, ensure_ascii=False, sort_keys=True),
+                # "evaluation_json": json.dumps(metrics.get("evaluation", {}), ensure_ascii=False, sort_keys=True),
+                # "artifacts_json": json.dumps(attempt.artifacts, ensure_ascii=False, sort_keys=True),
+                "error_type": attempt.error_type,
+                "root_error_type": attempt.root_error_type,
+                "failure_stage": attempt.failure_stage,
+                "error": attempt.error,
+                "is_infra_error": attempt.error_type == "InfraError" if attempt.error_type else False,
+                "attempt_count": attempt_count,
+                "is_final_attempt": attempt.attempt_number == attempt_count,
+                **context_values,
+            })
 
 
 def legacy_result_context(result: dict[str, Any]) -> dict[str, Any]:

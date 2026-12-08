@@ -39,11 +39,11 @@ def _print_console_safe(text: str = "") -> None:
 
 
 def _write_snapshot_artifacts() -> None:
-    """Gera o catálogo de recursos (D1), os requisitos do usuário (D7) e o manifesto (D9) do dia.
+    """Gera o catálogo de recursos (D1) e o manifesto (D9) do dia.
 
     Falhar aqui não derruba o grid: tudo se regenera depois com
-    ``python -m experiment.resource_catalog <summary>``, ``python -m experiment.user_requirements <dir>``
-    e ``python -m experiment.manifest <dir>``.
+    ``python -m experiment.resource_catalog <summary>`` e ``python -m experiment.manifest <dir>``. Os requisitos
+    do usuário e os pesos α são do projeto milp (``main.py --scenario``).
     """
     try:
         from datetime import datetime
@@ -51,15 +51,13 @@ def _write_snapshot_artifacts() -> None:
         from experiment.helpers import METRICS_DIR
         from experiment.manifest import write_manifests
         from experiment.resource_catalog import write_resource_catalog
-        from experiment.user_requirements import write_requirements
 
         today = datetime.now().astimezone().strftime("%Y%m%d")
         for summary in sorted(METRICS_DIR.glob(f"experiment_summary_{today}_*.csv")):
             write_resource_catalog(summary)
-        write_requirements(METRICS_DIR, today)
         write_manifests(METRICS_DIR, today)  # por último: o manifesto lista os demais arquivos
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Catálogo, requisitos e manifesto não gerados: %s", exc)
+        logger.warning("Catálogo e manifesto não gerados: %s", exc)
 
 
 def ensure_gcp_catalog_collection(grid_config_path: str) -> None:
